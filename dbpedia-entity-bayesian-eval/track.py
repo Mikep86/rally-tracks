@@ -330,6 +330,9 @@ def build_search_body(strategy_params, text, size):
         body = {"query": {"semantic": {"field": strategy_params.get("field", SEMANTIC_FIELD), "query": text}}}
     elif strategy == "bayesian":
         body = {"query": {"multi_match": {"query": text, "type": "bayesian", "fields": fields}}}
+    elif strategy == "linear_type":
+        # the [linear] multi_match type, not the linear retriever of the "linear" strategy
+        body = {"query": {"multi_match": {"query": text, "type": "linear", "fields": fields}}}
     elif strategy == "rrf":
         rrf = {"fields": fields, "query": text, "rank_window_size": strategy_params.get("rank_window_size", size)}
         if "rank_constant" in strategy_params:
@@ -341,7 +344,7 @@ def build_search_body(strategy_params, text, size):
             linear["normalizer"] = strategy_params["normalizer"]
         body = {"retriever": {"linear": linear}}
     else:
-        raise ValueError(f"Unknown strategy [{strategy}]; expected one of lexical, semantic, bayesian, rrf, linear")
+        raise ValueError(f"Unknown strategy [{strategy}]; expected one of lexical, semantic, bayesian, linear_type, rrf, linear")
     body["size"] = size
     body["_source"] = False
     return body
