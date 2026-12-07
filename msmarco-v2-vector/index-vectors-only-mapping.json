@@ -62,6 +62,9 @@
           {%- if hnsw_ef_construction is defined %},
           "ef_construction": {{ hnsw_ef_construction }}
           {%- endif %}
+          {%- if vector_auto_calibrate is defined %},
+          "auto_calibrate": {{ vector_auto_calibrate | tojson }}
+          {%- endif %}
         }
       }
     }
