@@ -1,0 +1,124 @@
+{
+  "name": "index-and-evaluate",
+  "description": "Index a hybfusion dataset with precomputed semantic_text embeddings, then score each retrieval strategy with nDCG against the dataset's qrels",
+  "default": true,
+  "schedule": [
+    {
+      "operation": {
+        "operation-type": "delete-index"
+      }
+    },
+    {
+      "name": "prepare-dataset",
+      "operation": "prepare-dataset"
+    },
+    {
+      "name": "start-mock-embedding-server",
+      "operation": "start-mock-embedding-server"
+    },
+    {
+      "name": "skip-inference-endpoint-validation",
+      "operation": "skip-inference-endpoint-validation"
+    },
+    {
+      "name": "put-mock-inference-endpoints",
+      "operation": "put-mock-inference-endpoints"
+    },
+    {%- if bayesian_estimator_debug_logging | default(true) %}
+    {
+      "name": "enable-bayesian-estimator-debug-logging",
+      "operation": "enable-bayesian-estimator-debug-logging"
+    },
+    {%- endif %}
+    {
+      "name": "create-index",
+      "operation": "create-index"
+    },
+    {
+      "name": "check-cluster-health",
+      "operation": "check-cluster-health"
+    },
+    {
+      "name": "initial-documents-indexing",
+      "operation": "initial-documents-indexing",
+      "warmup-time-period": {{ initial_indexing_bulk_warmup | default(0) | int }},
+      "clients": {{ initial_indexing_bulk_indexing_clients | default(5) | int }}
+    },
+    {
+      "name": "refresh-after-index",
+      "operation": {
+        "operation-type": "refresh",
+        "request-timeout": 1000,
+        "include-in-reporting": true
+      }
+    },
+    {
+      "name": "wait-until-merges-finish-after-index",
+      "operation": {
+        "operation-type": "index-stats",
+        "index": "_all",
+        "condition": {
+          "path": "_all.total.merges.current",
+          "expected-value": 0
+        },
+        "retries": 1440,
+        "retry-on-error": true,
+        "retry-wait-period": 30,
+        "include-in-reporting": false
+      }
+    },
+    {
+      "name": "force-merge-after-index",
+      "operation": "force-merge"
+    },
+    {
+      "name": "wait-until-force-merge-completes",
+      "operation": {
+        "operation-type": "index-stats",
+        "index": "_all",
+        "condition": {
+          "path": "_all.total.merges.current",
+          "expected-value": 0
+        },
+        "retries": 1440,
+        "retry-on-error": true,
+        "retry-wait-period": 30,
+        "include-in-reporting": false
+      }
+    },
+    {
+      "name": "refresh-after-force-merge",
+      "operation": {
+        "operation-type": "refresh",
+        "request-timeout": 1000,
+        "include-in-reporting": false
+      }
+    },
+    {
+      "name": "wait-for-bayesian-estimate",
+      "operation": "wait-for-bayesian-estimate"
+    },
+    {%- if bayesian_estimate_settle_seconds | default(0) | int > 0 %}
+    {
+      "name": "settle-after-bayesian-estimate",
+      "operation": "settle-after-bayesian-estimate"
+    },
+    {%- endif %}
+    {%- if bayesian_calibration_dump | default(true) %}
+    {
+      "name": "dump-bayesian-calibration",
+      "operation": "dump-bayesian-calibration"
+    },
+    {%- endif %}
+    {%- for op in _relevance_ops %}
+    {
+      "name": {{ relevance_op_name(op) | tojson }},
+      "operation": {{ relevance_op_name(op) | tojson }}
+    },
+    {%- endfor %}
+    {
+      "name": "stop-mock-embedding-server",
+      "operation": "stop-mock-embedding-server"
+    }
+  ]
+}

@@ -1,0 +1,157 @@
+## Hybfusion relevance track
+
+This track compares the relevance of hybrid retrieval strategies (`bayesian` and `linear` `multi_match` types, `rrf` and `linear` retrievers) against lexical and semantic search on the hybfusion datasets.
+Each retrieval strategy runs the dataset's evaluated queries and reports nDCG@10 and nDCG@100 against its qrels.
+It runs the same operations and strategies as [`dbpedia-entity-bayesian-eval`](../dbpedia-entity-bayesian-eval), on any dataset of a registry.
+
+### Datasets and models
+
+`registry.j2` holds what differs between datasets and models:
+
+* `MODELS`: the embedding models, with their dimensions, similarity and `dense_vector` index type.
+* `DATASETS`: per dataset, the text fields of its documents (`fields`), the fields that strategies query by default (`lexical_fields`), the evaluated split, the models with vectors, and the corpus file stats.
+
+| Dataset | Documents | Test queries | Fields |
+|---|---|---|---|
+| ArguAna | 8,674 | 492 | title, body |
+| FiQA2018 | 57,638 | 648 | body |
+| NFCorpus | 3,633 | 323 | title, body |
+| SCIDOCS | 25,657 | 350 | title, body |
+| SciFact | 5,183 | 300 | title, body |
+| TRECCOVID | 171,332 | 50 | title, body |
+| Touche2020 | 382,545 | 49 | title, body |
+
+| Model | Embedding model | Dimensions |
+|---|---|---|
+| `small` | [MongoDB/mdbr-leaf-ir](https://huggingface.co/MongoDB/mdbr-leaf-ir) | 768 |
+| `strong` | [jinaai/jina-embeddings-v5-text-small](https://huggingface.co/jinaai/jina-embeddings-v5-text-small) | 1024 |
+| `strong_trunc` | `strong` truncated | 256 |
+| `large` | [Qwen/Qwen3-Embedding-4B](https://huggingface.co/Qwen/Qwen3-Embedding-4B) | 2560 |
+
+The vectors were computed from `title + " " + body` and are L2-normalized, so the semantic fields use `dot_product` similarity.
+
+### Dataset bundles
+
+The track reads one bundle per dataset from the corpus directory in the Rally data directory, `~/.rally/benchmarks/data/hybfusion-<dataset>/`:
+
+* `documents.json.zst`: one document per line, with `row` (its position in the source corpus), `docid` and every text field except the concatenated `text` and `text_all` columns of the source.
+  Fields that are empty in every document are left out.
+* `queries.json.bz2`: the evaluated queries that have qrels, with `query_id`, `text` and `row` (the query's position in the source queries file).
+* `qrels.tsv`: `query_id`, `doc_id`, grade and `0`, tab separated.
+* `emb/<model>/corpus_*.npy` and `emb/<model>/queries.npy`: the model's vectors, unchanged from the source bucket.
+  The `corpus_*.npy` files hold one float32 row per document in `row` order, and `queries.npy` one row per query in `row` order.
+
+`tools/convert.py` writes the text files from the parquet files of `gs://elastic-ml-hybfusion/data/<dataset>/` and prints the dataset's registry entry:
+
+```
+python tools/convert.py SciFact --out /path/to/bundles
+```
+
+It needs `pyarrow` and the `gcloud` and `zstd` command line tools.
+The vectors are copied from the bucket as they are:
+
+```
+gcloud storage cp 'gs://elastic-ml-hybfusion/emb/SciFact/strong/*.npy' /path/to/bundles/hybfusion-SciFact/emb/strong/
+```
+
+The bundles are not hosted, so copy them to the load driver before running the track, for example with `scp -r /path/to/bundles/hybfusion-SciFact <load-driver>:~/.rally/benchmarks/data/`.
+Rally then finds the corpus file and skips the download.
+Before indexing, the `prepare-dataset` operation checks that the queries, qrels and every requested model's vectors are present, that the vector counts match the documents and queries, and that the vectors are L2-normalized.
+
+### Indexing
+
+At index time, a bulk param source looks up each document's vector of every requested model by `row` and writes it into the `_inference_fields` metadata field, so Elasticsearch skips inference for the `semantic_<model>` fields.
+Each document becomes a single chunk attributed to its `body` field (or `title` when it has no body).
+`bbq_disk` requires an Enterprise or trial license.
+
+### Query embeddings
+
+The track starts a mock embedding server (`mock_embedding_server.py`) on the load driver, which returns the stored vector of each evaluated query text at `/embed/<model>` and rejects any other input.
+Elasticsearch reaches it through one inference endpoint per model, `mock-<model>`, using the `custom` service.
+The Elasticsearch nodes must be able to reach the load driver on `mock_embedding_port`.
+By default (`mock_embedding_host: auto`), the endpoint URL uses the load driver's address on the route to the first Elasticsearch node.
+
+The track sets the `xpack.inference.skip_validate_and_start` cluster setting so that creating the endpoints does not send validation requests.
+
+### Retrieval strategies
+
+| Strategy | Request |
+|---|---|
+| `lexical` | `multi_match` (`best_fields`) on the lexical fields |
+| `semantic` | `semantic` query on `semantic_<model>` |
+| `bayesian` | `multi_match` (`bayesian`) on the lexical fields and `semantic_<model>` |
+| `linear_type` | `multi_match` (`linear`) on the lexical fields and `semantic_<model>` |
+| `rrf` | `rrf` retriever with the lexical fields and `semantic_<model>` as `fields` |
+| `linear` | `linear` retriever with the lexical fields and `semantic_<model>` as `fields` |
+
+`<model>` is the operation's `model`, or the first of `models` when it has none.
+To fuse several models, list their semantic fields in `fields`.
+Example:
+
+```json
+[
+  {"strategy": "semantic", "model": "strong"},
+  {"strategy": "semantic", "model": "small"},
+  {"strategy": "bayesian", "fields": ["title", "body", "semantic_strong", "semantic_small"], "name": "relevance-bayesian-2models"}
+]
+```
+
+Bayesian BM25 parameters are estimated per shard after a merge, so the schedule force-merges the index and waits until a bayesian query succeeds before evaluating.
+
+### Parameters
+
+This track accepts the following parameters with Rally 0.8.0+ using `--track-params`:
+
+* `dataset` (required): A dataset of `registry.j2`.
+* `models` (default: `["strong"]`): Models whose vectors are indexed, one `semantic_<model>` field each.
+* `lexical_fields` (default: the dataset's `lexical_fields`): Fields that strategies query by default.
+* `data_dir` (default: `~/.rally/benchmarks/data`): Rally data directory holding the dataset bundles.
+* `base_url` (default: none): Bucket path to download `documents.json.zst` from, as `<base_url>/<dataset>/documents.json.zst`.
+  The other bundle files are not downloaded.
+* `number_of_shards` (default: 1)
+* `number_of_replicas` (default: 0)
+* `mock_embedding_host` (default: `auto`): Address at which Elasticsearch reaches the mock embedding server.
+* `mock_embedding_port` (default: 18080): Port of the mock embedding server.
+* `initial_indexing_bulk_size` (default: 200)
+* `initial_indexing_bulk_indexing_clients` (default: 5)
+* `initial_indexing_bulk_warmup` (default: 0)
+* `initial_indexing_ingest_percentage` (default: 100)
+* `force_merge_max_num_segments` (default: 1)
+* `bayesian_estimate_wait_retries` (default: 60): Number of 5 second retries while waiting for bayesian BM25 parameters.
+* `bayesian_estimate_settle_seconds` (default: 0): Seconds to sleep after the bayesian wait step succeeds, so that the estimate for the final force-merged segment can finish (for example 300).
+* `relevance_size` (default: 100): Number of hits retrieved per query.
+* `relevance_ops`: List of strategy configurations to evaluate.
+  Each entry needs `strategy` and accepts `model`, `fields`, `field` (`semantic`), `rank_window_size`, `rank_constant` (`rrf`), `normalizer` (`linear`) and `name`.
+  Default:
+  ```json
+  [
+    {"strategy": "lexical"},
+    {"strategy": "semantic"},
+    {"strategy": "bayesian"},
+    {"strategy": "rrf", "rank_constant": 60, "rank_window_size": 100},
+    {"strategy": "linear", "normalizer": "minmax", "rank_window_size": 100}
+  ]
+  ```
+* `bayesian_calibration_dump` (default: `true`): Whether to run `dump-bayesian-calibration` before the relevance operations.
+* `bayesian_calibration_fields` (default: the lexical fields and every `semantic_<model>` field): Fields whose bayesian calibration is recorded, one at a time.
+* `bayesian_candidate_scores` (default: `true`): Whether `dump-bayesian-calibration` also records every field's probability for each query's candidates.
+* `bayesian_candidate_depths` (default: 1000 for lexical and 100 for semantic fields): Number of each field's top hits that become candidates.
+  Fields not listed use `relevance_size`.
+* `bayesian_estimator_debug_logging` (default: `true`): Whether to set the `org.elasticsearch.index.shard.BayesianBM25ShardEstimator` logger to `DEBUG` before indexing, so that the Elasticsearch logs show which estimates fell back to a default.
+
+### Per-query results and calibration data
+
+Every relevance operation stores, next to the mean nDCG, `query_ids` and the matching `ndcg_10_per_query_json` and `ndcg_100_per_query_json` in the `meta` of its metrics documents, so strategies can be compared query by query.
+The per-query nDCG lists are JSON-encoded strings, because the metrics store would map an array of 128 or more floats as a `dense_vector` and then reject runs with a different number of queries.
+
+The data for reliability plots goes to `rally.log`, one JSON object per line after the prefix `bayesian-eval-dump`, in the same records as `dbpedia-entity-bayesian-eval`:
+
+* `"kind": "parameters"`: the `alpha`, `beta` and `baseRate` of each field and shard, read from a `_validate/query` explanation of a single-field bayesian `multi_match`.
+* `"kind": "hits"` with `"op": "calibration-<field>"`: each evaluated query's top `relevance_size` hits of a single-field bayesian `multi_match`, as `[id, score]` pairs.
+* `"kind": "scores"` (with `bayesian_candidate_scores`): for each query, every field's probability for each candidate, so that fusion can be replayed offline.
+* `"kind": "hits"` with the operation name in `op`: the fused probabilities of the `bayesian` relevance operations.
+
+### License
+
+The datasets come from [BEIR](https://github.com/beir-cellar/beir) through [MTEB](https://huggingface.co/mteb), each under its own license.
+Check the licenses of the datasets and embedding models before hosting the bundles publicly.

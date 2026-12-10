@@ -1,0 +1,58 @@
+{% import "rally.helpers" as rally with context %}
+{% import "registry.j2" as registry %}
+{#- Jinja has no way to raise an error, so an unknown dataset or model fails the render with an undefined attribute named after the problem #}
+{%- if dataset is not defined or dataset not in registry.DATASETS %}{{ registry.track_parameter_dataset_is_missing_or_not_in_registry.error }}{% endif %}
+{%- set _ds = registry.DATASETS[dataset] %}
+{%- set _models = models | default(["strong"]) %}
+{%- for m in _models %}{% if m not in _ds.models or m not in registry.MODELS %}{{ registry.track_parameter_models_has_a_model_without_vectors_for_this_dataset.error }}{% endif %}{% endfor %}
+{%- set _lexical_fields = lexical_fields | default(_ds.lexical_fields) %}
+{%- set _index = "hybfusion-" ~ (dataset | lower) %}
+{%- set _corpus = "hybfusion-" ~ dataset %}
+{%- set _data_dir = data_dir | default("~/.rally/benchmarks/data") %}
+{%- set _relevance_ops = relevance_ops | default([
+  {"strategy": "lexical"},
+  {"strategy": "semantic"},
+  {"strategy": "bayesian"},
+  {"strategy": "rrf", "rank_constant": 60, "rank_window_size": 100},
+  {"strategy": "linear", "normalizer": "minmax", "rank_window_size": 100}
+]) %}
+{%- macro relevance_op_name(op) -%}
+{%- if op.name is defined -%}{{ op.name }}{%- else -%}
+relevance-{{ op.strategy }}{{ ("-" ~ op.rank_constant) if op.rank_constant is defined }}{{ ("-" ~ op.normalizer) if op.normalizer is defined }}{{ ("-" ~ op.model) if op.model is defined }}
+{%- endif -%}
+{%- endmacro %}
+{
+  "version": 2,
+  "description": "Relevance of hybrid retrieval strategies over text and semantic_text fields on the hybfusion datasets, with precomputed embeddings",
+  "dependencies": [
+    "pytrec_eval==0.5",
+    "numpy"
+  ],
+  "indices": [
+    {
+      "name": {{ _index | tojson }}
+    }
+  ],
+  "corpora": [
+    {
+      "name": {{ _corpus | tojson }},
+      {%- if base_url is defined %}
+      "base-url": {{ (base_url ~ "/" ~ dataset) | tojson }},
+      {%- endif %}
+      "documents": [
+        {
+          "source-file": "documents.json.zst",
+          "document-count": {{ _ds.documents["document-count"] }},
+          "compressed-bytes": {{ _ds.documents["compressed-bytes"] }},
+          "uncompressed-bytes": {{ _ds.documents["uncompressed-bytes"] }}
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {{ rally.collect(parts="operations/*.json") }}
+  ],
+  "challenges": [
+    {{ rally.collect(parts="challenges/*.json") }}
+  ]
+}
