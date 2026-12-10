@@ -133,6 +133,7 @@ This track accepts the following parameters with Rally 0.8.0+ using `--track-par
     {"strategy": "lexical"},
     {"strategy": "semantic"},
     {"strategy": "bayesian"},
+    {"strategy": "linear_type"},
     {"strategy": "rrf", "rank_constant": 60, "rank_window_size": 100},
     {"strategy": "linear", "normalizer": "minmax", "rank_window_size": 100},
     {"strategy": "linear_dfs"}
