@@ -33,9 +33,8 @@ def make_handler(embeddings):
             if model not in embeddings:
                 self._send(404, {"error": f"unknown path [{self.path}]; models are {sorted(embeddings)}"})
                 return
-            length = int(self.headers.get("Content-Length", 0))
             try:
-                inputs = json.loads(self.rfile.read(length))["input"]
+                inputs = json.loads(self._read_body())["input"]
             except (ValueError, KeyError) as e:
                 self._send(400, {"error": f"malformed request: {e}"})
                 return
@@ -49,6 +48,21 @@ def make_handler(embeddings):
                 return
             logger.info("Embedding input(s) with [%s]: %s", model, inputs)
             self._send(200, {"embeddings": [{"embedding": by_text[text]} for text in inputs]})
+
+        def _read_body(self):
+            # Elasticsearch's HTTP client sends long bodies (such as long query texts) chunked, without a Content-Length
+            if self.headers.get("Transfer-Encoding", "").lower() != "chunked":
+                return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            chunks = []
+            while True:
+                size = int(self.rfile.readline().split(b";")[0].strip(), 16)
+                if size == 0:
+                    # skip any trailer headers up to the blank line that ends the body
+                    while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                        pass
+                    return b"".join(chunks)
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline()
 
         def _send(self, status, body):
             payload = json.dumps(body).encode("utf-8")
