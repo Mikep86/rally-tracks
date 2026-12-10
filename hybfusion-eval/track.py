@@ -51,9 +51,14 @@ def model_settings(settings: dict) -> dict:
     return {"task_type": "text_embedding", "dimensions": settings["dims"], "similarity": settings["similarity"], "element_type": "float"}
 
 
-def bundle_dir(params) -> str:
+def bundle_dir(params, corpus=None) -> str:
     """The dataset bundle: the corpus's directory in the Rally data directory, next to documents.json.zst."""
-    return os.path.join(os.path.expanduser(params["data-dir"]), params["corpus"])
+    return os.path.join(os.path.expanduser(params["data-dir"]), corpus or params["corpus"])
+
+
+def strategy_params_without_datasets(op: dict) -> dict:
+    """A relevance op's "datasets" key only selects the datasets it runs on, so it is not part of the strategy."""
+    return {key: value for key, value in op.items() if key != "datasets"}
 
 
 def calc_ndcg_per_query(qrels: Qrels, results: Results, k_list: list, query_ids: list):
@@ -319,12 +324,14 @@ class StartMockEmbeddingServerRunner:
     def _write_embeddings(params, embeddings_file):
         import numpy as np
 
-        bundle = bundle_dir(params)
-        queries = read_queries(os.path.join(bundle, QUERIES_FILENAME))
-        embeddings = {}
-        for model in params["models"]:
-            vectors = np.load(os.path.join(bundle, "emb", model, "queries.npy"), mmap_mode="r")
-            embeddings[model] = {q["text"]: vectors[q["row"]].tolist() for q in queries}
+        # One server for every dataset of the race. A query text found in two datasets gets the same model's vector in both.
+        embeddings = {model: {} for model in params["models"]}
+        for corpus in params["corpora"]:
+            bundle = bundle_dir(params, corpus)
+            queries = read_queries(os.path.join(bundle, QUERIES_FILENAME))
+            for model in params["models"]:
+                vectors = np.load(os.path.join(bundle, "emb", model, "queries.npy"), mmap_mode="r")
+                embeddings[model].update((q["text"], vectors[q["row"]].tolist()) for q in queries)
         with open(embeddings_file, "w") as f:
             json.dump(embeddings, f)
 
@@ -490,11 +497,9 @@ class _DatasetParamSource:
     """Base of the param sources that need the dataset's queries, which are read from the bundle on first use."""
 
     def __init__(self, track, params, **kwargs):
-        if len(track.indices) == 1:
-            default_index = track.indices[0].name
-        else:
-            default_index = "_all"
-        self._index_name = params.get("index", default_index)
+        # Required: a race declares one index per dataset
+        self._index_name = params["index"]
+        self._dataset = params["dataset"]
         self._size = params.get("size", 100)
         self._bundle = bundle_dir(params)
         self._lexical_fields = params["lexical-fields"]
@@ -509,6 +514,7 @@ class _DatasetParamSource:
         if self._queries is None:
             self._queries = read_queries(os.path.join(self._bundle, QUERIES_FILENAME))
         return {
+            "dataset": self._dataset,
             "index": self._index_name,
             "size": self._size,
             "lexical-fields": self._lexical_fields,
@@ -520,7 +526,7 @@ class _DatasetParamSource:
 class RelevanceParamSource(_DatasetParamSource):
     def __init__(self, track, params, **kwargs):
         super().__init__(track, params, **kwargs)
-        self._strategy_params = params["strategy-params"]
+        self._strategy_params = strategy_params_without_datasets(params["strategy-params"])
         self._qrels = None
 
     def params(self):
@@ -538,6 +544,7 @@ class RelevanceRunner:
 
     async def __call__(self, es, params):
         strategy_params = params["strategy-params"]
+        dataset = params["dataset"]
         size = params["size"]
         op_name = relevance_op_name(strategy_params)
         dump_hits = strategy_params["strategy"] == "bayesian"
@@ -557,11 +564,20 @@ class RelevanceRunner:
             for hit in hits:
                 results[query["query_id"]][hit["_id"]] = hit["_score"]
             if dump_hits:
-                log_dump({"kind": "hits", "op": op_name, "query_id": query["query_id"], "hits": [[h["_id"], h["_score"]] for h in hits]})
+                log_dump(
+                    {
+                        "kind": "hits",
+                        "dataset": dataset,
+                        "op": op_name,
+                        "query_id": query["query_id"],
+                        "hits": [[h["_id"], h["_score"]] for h in hits],
+                    }
+                )
 
         per_query = calc_ndcg_per_query(params["qrels"], results, [10, 100], query_ids)
         result = {
             **strategy_params,
+            "dataset": dataset,
             "size": size,
             "queries": len(query_ids),
             "queries_with_hits": len(results),
@@ -596,7 +612,7 @@ class BayesianCalibrationParamSource(_DatasetParamSource):
         default_depths = {f: SEMANTIC_CANDIDATE_DEPTH if f in semantic_fields else LEXICAL_CANDIDATE_DEPTH for f in self._fields}
         self._candidate_depths = params.get("candidate-depths", default_depths)
         self._candidate_scores = params.get("candidate-scores", True)
-        self._fused_strategies = params.get("fused-strategies", [])
+        self._fused_strategies = [strategy_params_without_datasets(op) for op in params.get("fused-strategies", [])]
 
     def params(self):
         return {
@@ -640,7 +656,7 @@ class BayesianCalibrationRunner:
         return {"multi_match": {"query": text, "type": "bayesian", "fields": [field]}}
 
     async def __call__(self, es, params):
-        index, size, fields, queries = params["index"], params["size"], params["fields"], params["queries"]
+        dataset, index, size, fields, queries = params["dataset"], params["index"], params["size"], params["fields"], params["queries"]
         candidate_scores = params["candidate-scores"]
         # A judged query, so that the mock embedding server can embed it for the semantic fields
         probe = queries[0]["text"]
@@ -658,7 +674,7 @@ class BayesianCalibrationRunner:
             for explanation in explanations:
                 found = {name: float(value) for name, value in PARAMETER_PATTERN.findall(explanation)}
                 per_shard.append(found)
-                log_dump({"kind": "parameters", "field": field, "parameters": found, "explanation": explanation})
+                log_dump({"kind": "parameters", "dataset": dataset, "field": field, "parameters": found, "explanation": explanation})
             parameters[field] = per_shard[0] if per_shard else {}
         candidate_counts = []
         for query in queries:
@@ -669,7 +685,16 @@ class BayesianCalibrationRunner:
                 body = {"query": self._field_query(field, query["text"]), "size": depth, "_source": False}
                 response = await self._search(es, index, body)
                 hits = [[h["_id"], h["_score"]] for h in response["hits"]["hits"]]
-                log_dump({"kind": "hits", "op": f"calibration-{field}", "field": field, "query_id": query["query_id"], "hits": hits[:size]})
+                log_dump(
+                    {
+                        "kind": "hits",
+                        "dataset": dataset,
+                        "op": f"calibration-{field}",
+                        "field": field,
+                        "query_id": query["query_id"],
+                        "hits": hits[:size],
+                    }
+                )
                 candidates.update((doc, None) for doc, _ in hits)
             if candidate_scores:
                 for strategy_params in params["fused-strategies"]:
@@ -693,12 +718,12 @@ class BayesianCalibrationRunner:
                     for h in response["hits"]["hits"]:
                         scores[h["_id"]][i] = h["_score"]
                 rows = [[doc, *scores[doc]] for doc in ids]
-                log_dump({"kind": "scores", "query_id": query["query_id"], "fields": fields, "scores": rows})
+                log_dump({"kind": "scores", "dataset": dataset, "query_id": query["query_id"], "fields": fields, "scores": rows})
                 candidate_counts.append(len(ids))
-        result = {"fields": fields, "queries": len(queries), "size": size, "parameters": parameters}
+        result = {"dataset": dataset, "fields": fields, "queries": len(queries), "size": size, "parameters": parameters}
         if candidate_counts:
             result["mean_candidates"] = sum(candidate_counts) / len(candidate_counts)
-        logger.info("Bayesian calibration parameters: %s", parameters)
+        logger.info("Bayesian calibration parameters for dataset [%s]: %s", dataset, parameters)
         return result
 
     def __repr__(self, *args, **kwargs):

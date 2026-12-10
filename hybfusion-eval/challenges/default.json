@@ -1,16 +1,12 @@
 {
   "name": "index-and-evaluate",
-  "description": "Index a hybfusion dataset with precomputed semantic_text embeddings, then score each retrieval strategy with nDCG against the dataset's qrels",
+  "description": "For each hybfusion dataset in turn, index it with precomputed semantic_text embeddings, score each retrieval strategy with nDCG against the dataset's qrels, then delete its index, so that only one dataset is loaded at a time",
   "default": true,
   "schedule": [
     {
       "operation": {
         "operation-type": "delete-index"
       }
-    },
-    {
-      "name": "prepare-dataset",
-      "operation": "prepare-dataset"
     },
     {
       "name": "start-mock-embedding-server",
@@ -30,30 +26,36 @@
       "operation": "enable-bayesian-estimator-debug-logging"
     },
     {%- endif %}
+    {%- for d in _datasets %}
     {
-      "name": "create-index",
-      "operation": "create-index"
+      "name": "prepare-dataset{{ d.suffix }}",
+      "operation": "prepare-dataset{{ d.suffix }}"
     },
     {
-      "name": "check-cluster-health",
+      "name": "create-index{{ d.suffix }}",
+      "operation": "create-index{{ d.suffix }}"
+    },
+    {
+      "name": "check-cluster-health{{ d.suffix }}",
       "operation": "check-cluster-health"
     },
     {
-      "name": "initial-documents-indexing",
-      "operation": "initial-documents-indexing",
+      "name": "initial-documents-indexing{{ d.suffix }}",
+      "operation": "initial-documents-indexing{{ d.suffix }}",
       "warmup-time-period": {{ initial_indexing_bulk_warmup | default(0) | int }},
       "clients": {{ initial_indexing_bulk_indexing_clients | default(5) | int }}
     },
     {
-      "name": "refresh-after-index",
+      "name": "refresh-after-index{{ d.suffix }}",
       "operation": {
         "operation-type": "refresh",
+        "index": {{ d.index | tojson }},
         "request-timeout": 1000,
         "include-in-reporting": true
       }
     },
     {
-      "name": "wait-until-merges-finish-after-index",
+      "name": "wait-until-merges-finish-after-index{{ d.suffix }}",
       "operation": {
         "operation-type": "index-stats",
         "index": "_all",
@@ -68,11 +70,11 @@
       }
     },
     {
-      "name": "force-merge-after-index",
-      "operation": "force-merge"
+      "name": "force-merge-after-index{{ d.suffix }}",
+      "operation": "force-merge{{ d.suffix }}"
     },
     {
-      "name": "wait-until-force-merge-completes",
+      "name": "wait-until-force-merge-completes{{ d.suffix }}",
       "operation": {
         "operation-type": "index-stats",
         "index": "_all",
@@ -87,33 +89,42 @@
       }
     },
     {
-      "name": "refresh-after-force-merge",
+      "name": "refresh-after-force-merge{{ d.suffix }}",
       "operation": {
         "operation-type": "refresh",
+        "index": {{ d.index | tojson }},
         "request-timeout": 1000,
         "include-in-reporting": false
       }
     },
     {
-      "name": "wait-for-bayesian-estimate",
-      "operation": "wait-for-bayesian-estimate"
+      "name": "wait-for-bayesian-estimate{{ d.suffix }}",
+      "operation": "wait-for-bayesian-estimate{{ d.suffix }}"
     },
     {%- if bayesian_estimate_settle_seconds | default(0) | int > 0 %}
     {
-      "name": "settle-after-bayesian-estimate",
+      "name": "settle-after-bayesian-estimate{{ d.suffix }}",
       "operation": "settle-after-bayesian-estimate"
     },
     {%- endif %}
     {%- if bayesian_calibration_dump | default(true) %}
     {
-      "name": "dump-bayesian-calibration",
-      "operation": "dump-bayesian-calibration"
+      "name": "dump-bayesian-calibration{{ d.suffix }}",
+      "operation": "dump-bayesian-calibration{{ d.suffix }}"
     },
     {%- endif %}
-    {%- for op in _relevance_ops %}
+    {%- for op in d.ops %}
     {
-      "name": {{ relevance_op_name(op) | tojson }},
-      "operation": {{ relevance_op_name(op) | tojson }}
+      "name": {{ relevance_op_name(op, d) | tojson }},
+      "operation": {{ relevance_op_name(op, d) | tojson }}
+    },
+    {%- endfor %}
+    {
+      "name": "delete-index{{ d.suffix }}",
+      "operation": {
+        "operation-type": "delete-index",
+        "index": {{ d.index | tojson }}
+      }
     },
     {%- endfor %}
     {

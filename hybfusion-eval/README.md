@@ -103,13 +103,43 @@ Example:
 
 Bayesian BM25 parameters are estimated per shard after a merge, so the schedule force-merges the index and waits until a bayesian query succeeds before evaluating.
 
+### Several datasets in one race
+
+With `datasets`, one race evaluates several datasets in turn on the same cluster, which saves a cluster setup per dataset.
+The mock embedding server and inference endpoints are set up once for the whole race.
+Then, for each dataset in order, the schedule creates its index `hybfusion-<dataset>`, indexes and force-merges it, runs the calibration dump and the relevance operations, and deletes the index.
+Only one dataset is loaded at a time, so the cluster needs the memory and disk of the largest dataset, not of all of them.
+
+Every per-dataset task and operation name ends with `-<dataset>` in lower case, also when the race has a single dataset (for example `relevance-bayesian-scifact`).
+Relevance results, calibration parameters and every `bayesian-eval-dump` record carry a `dataset` field.
+
+`models`, `lexical_fields` and `relevance_ops` apply to every dataset.
+A relevance operation with a `datasets` list only runs on those datasets, for operations that query fields that some datasets lack.
+Example:
+
+```json
+{
+  "datasets": ["SciFact", "NFCorpus", "FiQA2018"],
+  "relevance_ops": [
+    {"strategy": "lexical"},
+    {"strategy": "bayesian"},
+    {"strategy": "bayesian", "fields": ["title", "body"], "name": "relevance-bayesian-lexical", "datasets": ["SciFact", "NFCorpus"]}
+  ]
+}
+```
+
+A failure stops the race, so the datasets after the failing one are not evaluated.
+
 ### Parameters
 
 This track accepts the following parameters with Rally 0.8.0+ using `--track-params`:
 
-* `dataset` (required): A dataset of `registry.j2`.
+* `dataset`: A dataset of `registry.j2`.
+* `datasets`: A list of datasets of `registry.j2`, evaluated in that order (see [Several datasets in one race](#several-datasets-in-one-race)).
+  Set exactly one of `dataset` and `datasets`.
 * `models` (default: `["strong"]`): Models whose vectors are indexed, one `semantic_<model>` field each.
-* `lexical_fields` (default: the dataset's `lexical_fields`): Fields that strategies query by default.
+  Every dataset must have vectors for every model.
+* `lexical_fields` (default: each dataset's `lexical_fields`): Fields that strategies query by default.
 * `data_dir` (default: `~/.rally/benchmarks/data`): Rally data directory holding the dataset bundles.
 * `base_url` (default: none): Bucket path to download `documents.json.zst` from, as `<base_url>/<dataset>/documents.json.zst`.
   The other bundle files are not downloaded.
@@ -126,7 +156,8 @@ This track accepts the following parameters with Rally 0.8.0+ using `--track-par
 * `bayesian_estimate_settle_seconds` (default: 0): Seconds to sleep after the bayesian wait step succeeds, so that the estimate for the final force-merged segment can finish (for example 300).
 * `relevance_size` (default: 100): Number of hits retrieved per query.
 * `relevance_ops`: List of strategy configurations to evaluate.
-  Each entry needs `strategy` and accepts `model`, `fields`, `field` (`semantic`), `rank_window_size`, `rank_constant` (`rrf`), `normalizer` (`linear`) and `name`.
+  Each entry needs `strategy` and accepts `model`, `fields`, `field` (`semantic`), `rank_window_size`, `rank_constant` (`rrf`), `normalizer` (`linear`), `name` and `datasets`.
+  The task name is `name`, or one built from the strategy and its options, followed by `-<dataset>`.
   Default:
   ```json
   [
@@ -151,7 +182,7 @@ This track accepts the following parameters with Rally 0.8.0+ using `--track-par
 Every relevance operation stores, next to the mean nDCG, `query_ids` and the matching `ndcg_10_per_query_json` and `ndcg_100_per_query_json` in the `meta` of its metrics documents, so strategies can be compared query by query.
 The per-query nDCG lists are JSON-encoded strings, because the metrics store would map an array of 128 or more floats as a `dense_vector` and then reject runs with a different number of queries.
 
-The data for reliability plots goes to `rally.log`, one JSON object per line after the prefix `bayesian-eval-dump`, in the same records as `dbpedia-entity-bayesian-eval`:
+The data for reliability plots goes to `rally.log`, one JSON object per line after the prefix `bayesian-eval-dump`, in the same records as `dbpedia-entity-bayesian-eval` plus a `dataset` field:
 
 * `"kind": "parameters"`: the `alpha`, `beta` and `baseRate` of each field and shard, read from a `_validate/query` explanation of a single-field bayesian `multi_match`.
 * `"kind": "hits"` with `"op": "calibration-<field>"`: each evaluated query's top `relevance_size` hits of a single-field bayesian `multi_match`, as `[id, score]` pairs.

@@ -1,13 +1,10 @@
 {% import "rally.helpers" as rally with context %}
 {% import "registry.j2" as registry %}
-{#- Jinja has no way to raise an error, so an unknown dataset or model fails the render with an undefined attribute named after the problem #}
-{%- if dataset is not defined or dataset not in registry.DATASETS %}{{ registry.track_parameter_dataset_is_missing_or_not_in_registry.error }}{% endif %}
-{%- set _ds = registry.DATASETS[dataset] %}
+{#- Jinja has no way to raise an error, so an invalid parameter fails the render with an undefined attribute named after the problem #}
+{%- if (dataset is defined) == (datasets is defined) %}{{ registry.track_parameters_need_exactly_one_of_dataset_or_datasets.error }}{% endif %}
+{%- set _dataset_keys = datasets if datasets is defined else [dataset] %}
+{%- if _dataset_keys | length == 0 %}{{ registry.track_parameter_datasets_is_empty.error }}{% endif %}
 {%- set _models = models | default(["strong"]) %}
-{%- for m in _models %}{% if m not in _ds.models or m not in registry.MODELS %}{{ registry.track_parameter_models_has_a_model_without_vectors_for_this_dataset.error }}{% endif %}{% endfor %}
-{%- set _lexical_fields = lexical_fields | default(_ds.lexical_fields) %}
-{%- set _index = "hybfusion-" ~ (dataset | lower) %}
-{%- set _corpus = "hybfusion-" ~ dataset %}
 {%- set _data_dir = data_dir | default("~/.rally/benchmarks/data") %}
 {%- set _relevance_ops = relevance_ops | default([
   {"strategy": "lexical"},
@@ -18,10 +15,29 @@
   {"strategy": "linear", "normalizer": "minmax", "rank_window_size": 100},
   {"strategy": "linear_dfs"}
 ]) %}
-{%- macro relevance_op_name(op) -%}
+{%- for op in _relevance_ops if op.datasets is defined %}{% for key in op.datasets %}{% if key not in registry.DATASETS %}{{ registry.relevance_op_datasets_has_a_key_not_in_registry.error }}{% endif %}{% endfor %}{% endfor %}
+{#- One entry per dataset, in race order; the operations and the challenge repeat their per-dataset part for each #}
+{%- set _datasets = [] %}
+{%- for key in _dataset_keys %}
+{%- if key not in registry.DATASETS %}{{ registry.track_parameter_datasets_has_a_key_not_in_registry.error }}{% endif %}
+{%- set ds = registry.DATASETS[key] %}
+{%- for m in _models %}{% if m not in ds.models or m not in registry.MODELS %}{{ registry.track_parameter_models_has_a_model_without_vectors_for_a_dataset.error }}{% endif %}{% endfor %}
+{%- set ops = [] %}
+{%- for op in _relevance_ops if op.datasets is not defined or key in op.datasets %}{% set _ = ops.append(op) %}{% endfor %}
+{%- set _ = _datasets.append({
+  "key": key,
+  "ds": ds,
+  "index": "hybfusion-" ~ (key | lower),
+  "corpus": "hybfusion-" ~ key,
+  "suffix": "-" ~ (key | lower),
+  "lexical_fields": lexical_fields | default(ds.lexical_fields),
+  "ops": ops
+}) %}
+{%- endfor %}
+{%- macro relevance_op_name(op, d) -%}
 {%- if op.name is defined -%}{{ op.name }}{%- else -%}
 relevance-{{ op.strategy }}{{ ("-" ~ op.rank_constant) if op.rank_constant is defined }}{{ ("-" ~ op.normalizer) if op.normalizer is defined }}{{ ("-" ~ op.model) if op.model is defined }}
-{%- endif -%}
+{%- endif -%}{{ d.suffix }}
 {%- endmacro %}
 {
   "version": 2,
@@ -31,25 +47,30 @@ relevance-{{ op.strategy }}{{ ("-" ~ op.rank_constant) if op.rank_constant is de
     "numpy"
   ],
   "indices": [
+    {%- for d in _datasets %}
     {
-      "name": {{ _index | tojson }}
-    }
+      "name": {{ d.index | tojson }}
+    }{{ "," if not loop.last }}
+    {%- endfor %}
   ],
   "corpora": [
+    {%- for d in _datasets %}
     {
-      "name": {{ _corpus | tojson }},
+      "name": {{ d.corpus | tojson }},
       {%- if base_url is defined %}
-      "base-url": {{ (base_url ~ "/" ~ dataset) | tojson }},
+      "base-url": {{ (base_url ~ "/" ~ d.key) | tojson }},
       {%- endif %}
       "documents": [
         {
           "source-file": "documents.json.zst",
-          "document-count": {{ _ds.documents["document-count"] }},
-          "compressed-bytes": {{ _ds.documents["compressed-bytes"] }},
-          "uncompressed-bytes": {{ _ds.documents["uncompressed-bytes"] }}
+          "target-index": {{ d.index | tojson }},
+          "document-count": {{ d.ds.documents["document-count"] }},
+          "compressed-bytes": {{ d.ds.documents["compressed-bytes"] }},
+          "uncompressed-bytes": {{ d.ds.documents["uncompressed-bytes"] }}
         }
       ]
-    }
+    }{{ "," if not loop.last }}
+    {%- endfor %}
   ],
   "operations": [
     {{ rally.collect(parts="operations/*.json") }}

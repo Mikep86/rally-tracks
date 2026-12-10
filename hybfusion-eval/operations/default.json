@@ -1,18 +1,9 @@
 {
-  "name": "prepare-dataset",
-  "operation-type": "prepare-dataset",
-  "data-dir": {{ _data_dir | tojson }},
-  "corpus": {{ _corpus | tojson }},
-  "models": {{ _models | tojson }},
-  "model-settings": {{ registry.MODELS | tojson }},
-  "document-count": {{ _ds.documents["document-count"] }}
-},
-{
   "name": "start-mock-embedding-server",
   "operation-type": "start-mock-embedding-server",
   "port": {{ mock_embedding_port | default(18080) }},
   "data-dir": {{ _data_dir | tojson }},
-  "corpus": {{ _corpus | tojson }},
+  "corpora": {{ _datasets | map(attribute="corpus") | list | tojson }},
   "models": {{ _models | tojson }}
 },
 {
@@ -40,10 +31,46 @@
   "port": {{ mock_embedding_port | default(18080) }}
 },
 {
-  "name": "create-index",
+  "name": "check-cluster-health",
+  "operation-type": "cluster-health",
+  "request-params": {
+    "wait_for_status": "green"
+  },
+  "retry-until-success": true
+},
+{
+  "name": "settle-after-bayesian-estimate",
+  "operation-type": "sleep",
+  "duration": {{ bayesian_estimate_settle_seconds | default(0) }},
+  "include-in-reporting": false
+},
+{
+  "name": "enable-bayesian-estimator-debug-logging",
   "operation-type": "raw-request",
   "method": "PUT",
-  "path": {{ ("/" ~ _index) | tojson }},
+  "path": "/_cluster/settings",
+  "body": {
+    "persistent": {
+      "logger.org.elasticsearch.index.shard.BayesianBM25ShardEstimator": "DEBUG"
+    }
+  }
+}
+{%- for d in _datasets %},
+{
+  "name": "prepare-dataset{{ d.suffix }}",
+  "operation-type": "prepare-dataset",
+  "dataset": {{ d.key | tojson }},
+  "data-dir": {{ _data_dir | tojson }},
+  "corpus": {{ d.corpus | tojson }},
+  "models": {{ _models | tojson }},
+  "model-settings": {{ registry.MODELS | tojson }},
+  "document-count": {{ d.ds.documents["document-count"] }}
+},
+{
+  "name": "create-index{{ d.suffix }}",
+  "operation-type": "raw-request",
+  "method": "PUT",
+  "path": {{ ("/" ~ d.index) | tojson }},
   "body": {
     "settings": {
       "index.number_of_shards": {{ number_of_shards | default(1) }},
@@ -55,7 +82,7 @@
         "docid": {
           "type": "keyword"
         },
-        {%- for f in _ds.fields %}
+        {%- for f in d.ds.fields %}
         {{ f | tojson }}: {
           "type": "text"
         },
@@ -79,43 +106,36 @@
   }
 },
 {
-  "name": "check-cluster-health",
-  "operation-type": "cluster-health",
-  "request-params": {
-    "wait_for_status": "green"
-  },
-  "retry-until-success": true
-},
-{
-  "name": "initial-documents-indexing",
+  "name": "initial-documents-indexing{{ d.suffix }}",
   "operation-type": "bulk",
   "param-source": "semantic-bulk-param-source",
-  "corpora": [{{ _corpus | tojson }}],
+  "corpora": [{{ d.corpus | tojson }}],
   "data-dir": {{ _data_dir | tojson }},
-  "corpus": {{ _corpus | tojson }},
+  "corpus": {{ d.corpus | tojson }},
   "models": {{ _models | tojson }},
   "model-settings": {{ registry.MODELS | tojson }},
   "bulk-size": {{ initial_indexing_bulk_size | default(200) }},
   "ingest-percentage": {{ initial_indexing_ingest_percentage | default(100) }}
 },
 {
-  "name": "force-merge",
+  "name": "force-merge{{ d.suffix }}",
   "operation-type": "force-merge",
+  "index": {{ d.index | tojson }},
   "max-num-segments": {{ force_merge_max_num_segments | default(1) }},
   "request-timeout": 36000,
   "include-in-reporting": true
 },
 {
-  "name": "wait-for-bayesian-estimate",
+  "name": "wait-for-bayesian-estimate{{ d.suffix }}",
   "operation-type": "search",
-  "index": {{ _index | tojson }},
+  "index": {{ d.index | tojson }},
   "body": {
     "size": 1,
     "query": {
       "multi_match": {
         "query": "estimate",
         "type": "bayesian",
-        "fields": {{ _lexical_fields | tojson }}
+        "fields": {{ d.lexical_fields | tojson }}
       }
     }
   },
@@ -125,18 +145,14 @@
   "include-in-reporting": false
 },
 {
-  "name": "settle-after-bayesian-estimate",
-  "operation-type": "sleep",
-  "duration": {{ bayesian_estimate_settle_seconds | default(0) }},
-  "include-in-reporting": false
-},
-{
-  "name": "dump-bayesian-calibration",
+  "name": "dump-bayesian-calibration{{ d.suffix }}",
   "operation-type": "bayesian-calibration",
   "param-source": "bayesian-calibration-param-source",
+  "dataset": {{ d.key | tojson }},
+  "index": {{ d.index | tojson }},
   "data-dir": {{ _data_dir | tojson }},
-  "corpus": {{ _corpus | tojson }},
-  "lexical-fields": {{ _lexical_fields | tojson }},
+  "corpus": {{ d.corpus | tojson }},
+  "lexical-fields": {{ d.lexical_fields | tojson }},
   "models": {{ _models | tojson }},
   "size": {{ relevance_size | default(100) }},
   {%- if bayesian_calibration_fields is defined %}
@@ -146,31 +162,23 @@
   "candidate-depths": {{ bayesian_candidate_depths | tojson }},
   {%- endif %}
   "candidate-scores": {{ bayesian_candidate_scores | default(true) | tojson }},
-  "fused-strategies": {{ _relevance_ops | selectattr("strategy", "equalto", "bayesian") | list | tojson }},
+  "fused-strategies": {{ d.ops | selectattr("strategy", "equalto", "bayesian") | list | tojson }},
   "include-in-reporting": false
-},
-{
-  "name": "enable-bayesian-estimator-debug-logging",
-  "operation-type": "raw-request",
-  "method": "PUT",
-  "path": "/_cluster/settings",
-  "body": {
-    "persistent": {
-      "logger.org.elasticsearch.index.shard.BayesianBM25ShardEstimator": "DEBUG"
-    }
-  }
 }
-{%- for op in _relevance_ops %},
+{%- for op in d.ops %},
 {
-  "name": {{ relevance_op_name(op) | tojson }},
+  "name": {{ relevance_op_name(op, d) | tojson }},
   "operation-type": "relevance",
   "param-source": "relevance-param-source",
+  "dataset": {{ d.key | tojson }},
+  "index": {{ d.index | tojson }},
   "data-dir": {{ _data_dir | tojson }},
-  "corpus": {{ _corpus | tojson }},
-  "lexical-fields": {{ _lexical_fields | tojson }},
+  "corpus": {{ d.corpus | tojson }},
+  "lexical-fields": {{ d.lexical_fields | tojson }},
   "models": {{ _models | tojson }},
   "size": {{ relevance_size | default(100) }},
   "strategy-params": {{ op | tojson }},
   "include-in-reporting": false
 }
+{%- endfor %}
 {%- endfor %}
