@@ -14,7 +14,8 @@
   {"strategy": "semantic"},
   {"strategy": "bayesian"},
   {"strategy": "rrf", "rank_constant": 60, "rank_window_size": 100},
-  {"strategy": "linear", "normalizer": "minmax", "rank_window_size": 100}
+  {"strategy": "linear", "normalizer": "minmax", "rank_window_size": 100},
+  {"strategy": "linear_dfs"}
 ]) %}
 {%- macro relevance_op_name(op) -%}
 {%- if op.name is defined -%}{{ op.name }}{%- else -%}

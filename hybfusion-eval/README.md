@@ -83,6 +83,11 @@ The track sets the `xpack.inference.skip_validate_and_start` cluster setting so 
 | `linear_type` | `multi_match` (`linear`) on the lexical fields and `semantic_<model>` |
 | `rrf` | `rrf` retriever with the lexical fields and `semantic_<model>` as `fields` |
 | `linear` | `linear` retriever with the lexical fields and `semantic_<model>` as `fields` |
+| `linear_dfs` | `linear` retriever with the lexical fields and `semantic_<model>` as `fields` and the `fused` normalizer |
+
+`linear_dfs` runs one search, which Elasticsearch executes as `dfs_query_then_fetch`.
+Each shard gives every document in its window both a lexical and a vector score, and the vector scores are normalized across shards.
+Its window is the request's `size` (`relevance_size`), so `rank_window_size` does not apply.
 
 `<model>` is the operation's `model`, or the first of `models` when it has none.
 To fuse several models, list their semantic fields in `fields`.
@@ -129,7 +134,8 @@ This track accepts the following parameters with Rally 0.8.0+ using `--track-par
     {"strategy": "semantic"},
     {"strategy": "bayesian"},
     {"strategy": "rrf", "rank_constant": 60, "rank_window_size": 100},
-    {"strategy": "linear", "normalizer": "minmax", "rank_window_size": 100}
+    {"strategy": "linear", "normalizer": "minmax", "rank_window_size": 100},
+    {"strategy": "linear_dfs"}
   ]
   ```
 * `bayesian_calibration_dump` (default: `true`): Whether to run `dump-bayesian-calibration` before the relevance operations.

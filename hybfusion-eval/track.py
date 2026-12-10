@@ -473,8 +473,14 @@ def build_search_body(strategy_params, text, size, lexical_fields, models):
         if "normalizer" in strategy_params:
             linear["normalizer"] = strategy_params["normalizer"]
         body = {"retriever": {"linear": linear}}
+    elif strategy == "linear_dfs":
+        # The linear retriever's [fused] normalizer: one search that Elasticsearch runs as dfs_query_then_fetch. Its window is the
+        # request's size, so rank_window_size does not apply.
+        body = {"retriever": {"linear": {"fields": fields, "query": text, "normalizer": "fused"}}}
     else:
-        raise ValueError(f"Unknown strategy [{strategy}]; expected one of lexical, semantic, bayesian, linear_type, rrf, linear")
+        raise ValueError(
+            f"Unknown strategy [{strategy}]; expected one of lexical, semantic, bayesian, linear_type, rrf, linear, linear_dfs"
+        )
     body["size"] = size
     body["_source"] = False
     return body
