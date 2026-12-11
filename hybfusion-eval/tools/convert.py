@@ -39,34 +39,46 @@ def fetch_parquet(dataset, cache_dir):
 
 def available_models(dataset):
     listing = run("gcloud", "storage", "ls", f"{BUCKET}/emb/{dataset}/")
-    return sorted(line.rstrip("/").rsplit("/", 1)[-1] for line in listing.split() if line.endswith("/"))
+    models = (line.rstrip("/").rsplit("/", 1)[-1] for line in listing.split() if line.endswith("/"))
+    # <model>.title holds title-only vectors with a present.npy mask, which the track does not read
+    return sorted(m for m in models if "." not in m)
 
 
 def write_documents(corpus_file, out_dir):
+    import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
-    corpus = pq.read_table(corpus_file)
+    # Read in batches: the larger corpora (STaRK) do not fit in memory as Python objects
+    corpus = pq.ParquetFile(corpus_file)
+    schema = corpus.schema_arrow
     candidates = [
-        f.name for f in corpus.schema if f.name != "doc_id" and f.name not in DERIVED_COLUMNS and str(f.type) in ("string", "large_string")
+        f.name for f in schema if f.name != "doc_id" and f.name not in DERIVED_COLUMNS and str(f.type) in ("string", "large_string")
     ]
-    columns = {name: corpus.column(name).to_pylist() for name in candidates}
-    fields = [name for name in candidates if any(v for v in columns[name])]
-    doc_ids = corpus.column("doc_id").to_pylist()
+    fields = set()
+    for batch in corpus.iter_batches(columns=candidates):
+        for name in candidates:
+            if name not in fields and pc.any(pc.greater(pc.utf8_length(batch.column(name)), 0)).as_py():
+                fields.add(name)
+    fields = [name for name in candidates if name in fields]
     json_path = os.path.join(out_dir, "documents.json")
+    row = 0
     with open(json_path, "w", encoding="utf-8") as out:
-        for row, doc_id in enumerate(doc_ids):
-            doc = {"row": row, "docid": str(doc_id)}
-            for name in fields:
-                value = columns[name][row]
-                if value:
-                    doc[name] = value
-            out.write(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
-            out.write("\n")
+        for batch in corpus.iter_batches(columns=["doc_id", *fields]):
+            columns = {name: batch.column(name).to_pylist() for name in ["doc_id", *fields]}
+            for i in range(batch.num_rows):
+                doc = {"row": row, "docid": str(columns["doc_id"][i])}
+                for name in fields:
+                    value = columns[name][i]
+                    if value:
+                        doc[name] = value
+                out.write(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+                out.write("\n")
+                row += 1
     uncompressed_bytes = os.path.getsize(json_path)
     run("zstd", "-q", "-f", "-T0", "--rm", json_path, "-o", json_path + ".zst")
     return {
         "fields": fields,
-        "document-count": len(doc_ids),
+        "document-count": row,
         "compressed-bytes": os.path.getsize(json_path + ".zst"),
         "uncompressed-bytes": uncompressed_bytes,
     }

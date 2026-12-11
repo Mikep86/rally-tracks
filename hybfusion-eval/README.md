@@ -17,9 +17,16 @@ It runs the same operations and strategies as [`dbpedia-entity-bayesian-eval`](.
 | FiQA2018 | 57,638 | 648 | body |
 | NFCorpus | 3,633 | 323 | title, body |
 | SCIDOCS | 25,657 | 350 | title, body |
+| STaRKAmazon | 957,192 | 1,642 | title, body, brand, category, color, details, also_buy, also_view, reviews, qa |
+| STaRKMag | 700,244 | 2,665 | title, body, venue, year, authors, institutions, fields_of_study, cites, cited_by |
+| STaRKPrime | 129,375 | 2,801 | title, body, type, relations |
 | SciFact | 5,183 | 300 | title, body |
 | TRECCOVID | 171,332 | 50 | title, body |
+| ToolRet | 44,453 | 7,961 | title, body, parameters, other, category |
 | Touche2020 | 382,545 | 49 | title, body |
+
+The lexical strategies query every field of the table by default, including the STaRK and ToolRet fields beyond `title` and `body`.
+The STaRK bundles are large: STaRKAmazon's `strong` vectors alone take 3.7 GB, and its `large` vectors about 9.8 GB.
 
 | Model | Embedding model | Dimensions |
 |---|---|---|
@@ -28,7 +35,7 @@ It runs the same operations and strategies as [`dbpedia-entity-bayesian-eval`](.
 | `strong_trunc` | `strong` truncated | 256 |
 | `large` | [Qwen/Qwen3-Embedding-4B](https://huggingface.co/Qwen/Qwen3-Embedding-4B) | 2560 |
 
-The vectors were computed from `title + " " + body` and are L2-normalized, so the semantic fields use `dot_product` similarity.
+The vectors were computed from `title + " " + body` only, even for datasets with more fields, and are L2-normalized, so the semantic fields use `dot_product` similarity.
 
 ### Dataset bundles
 
