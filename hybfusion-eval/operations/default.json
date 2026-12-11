@@ -83,9 +83,14 @@
         "docid": {
           "type": "keyword"
         },
+        {#- text = title + " " + body, the input of the vectors, for BM25 over the same text #}
+        "text": {
+          "type": "text"
+        },
         {%- for f in d.ds.fields %}
         {{ f | tojson }}: {
-          "type": "text"
+          "type": "text"{% if f in ["title", "body"] %},
+          "copy_to": "text"{% endif %}
         },
         {%- endfor %}
         {%- set semantic_fields = [] %}

@@ -81,6 +81,8 @@ Before indexing, the `prepare-dataset` operation checks that the queries, qrels 
 
 At index time, a bulk param source looks up each document's vector of every requested model by `row` and writes it into the `_inference_fields` metadata field, so Elasticsearch skips inference for the `semantic_<model>_text` fields.
 Each document becomes a single chunk attributed to its `body` field (or `title` when it has no body).
+Every index also has a `text` field, filled from `title` and `body` with `copy_to`, so that BM25 over `text` scores the same text the `semantic_<model>_text` vectors embed.
+Other fields, such as the extra STaRK and ToolRet fields, are not copied into it.
 `bbq_disk` requires an Enterprise or trial license.
 
 ### Query embeddings
