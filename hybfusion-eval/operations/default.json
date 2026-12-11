@@ -105,7 +105,7 @@
           },
           "index_options": {
             "dense_vector": {
-              "type": {{ registry.MODELS[sf.model].index_type | tojson }}
+              "type": {{ (vector_index_type | default(registry.MODELS[sf.model].index_type)) | tojson }}
             }
           }
         }{{ "," if not loop.last }}

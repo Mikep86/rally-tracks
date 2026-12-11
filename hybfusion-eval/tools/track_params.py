@@ -57,6 +57,10 @@ def local_arguments(parser):
     parser.add_argument("--model", default="strong", help="Model to index and fuse. Default: strong")
     parser.add_argument("--strategies", nargs="+", choices=list(STRATEGIES), default=list(STRATEGIES), help="Default: all")
     parser.add_argument("--lexical-fields", nargs="+", default=["text"], help="Default: text")
+    parser.add_argument(
+        "--vector-index-type", default="flat",
+        help="dense_vector index type. Default: flat, exact kNN, so that repeated runs give the same results",
+    )
 
 
 def local_params(args):
@@ -64,10 +68,16 @@ def local_params(args):
     Local evaluation in 10 to 15 minutes.
 
     One model fused with BM25 over the lexical fields on a few small datasets, one op per strategy plus one lexical op.
-    Used by tools/local_eval.py.
+    Vectors are searched exactly by default: approximate kNN on an index built from a different document order changes
+    results by up to 0.02 nDCG@10 between identical runs. Used by tools/local_eval.py.
     """
     ops = [{"strategy": "lexical"}, *strategy_ops(args.model, args.strategies)]
-    return {"models": [args.model], "lexical_fields": args.lexical_fields, "relevance_ops": ops}
+    return {
+        "models": [args.model],
+        "lexical_fields": args.lexical_fields,
+        "vector_index_type": args.vector_index_type,
+        "relevance_ops": ops,
+    }
 
 
 # name: (add_arguments, params, default datasets or None)

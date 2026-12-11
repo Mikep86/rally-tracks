@@ -1,6 +1,6 @@
 """
 Evaluates the Elasticsearch checkout locally in 10 to 15 minutes: starts it with ./gradlew run, races the "local" config of
-track_params.py (a few small datasets, one model) and prints nDCG@10 per dataset and op, compared with a baseline run when
+track_params.py (a few small datasets, one model, exact kNN) and prints nDCG@10 per dataset and op, compared with a baseline run when
 one is given.
 
 Each run is stored as ~/.rally/hybfusion-local/<label>/results.json, with per-query nDCG, so that a later run can use it as
