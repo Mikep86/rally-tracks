@@ -107,7 +107,7 @@
       "operation": "settle-after-bayesian-estimate"
     },
     {%- endif %}
-    {%- if bayesian_calibration_dump | default(true) %}
+    {%- if bayesian_calibration_dump | default(false) %}
     {
       "name": "dump-bayesian-calibration{{ d.suffix }}",
       "operation": "dump-bayesian-calibration{{ d.suffix }}"

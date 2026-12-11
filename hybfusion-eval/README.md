@@ -204,7 +204,9 @@ This track accepts the following parameters with Rally 0.8.0+ using `--track-par
     {"strategy": "linear_dfs"}
   ]
   ```
-* `bayesian_calibration_dump` (default: `true`): Whether to run `dump-bayesian-calibration` before the relevance operations.
+* `bayesian_calibration_dump` (default: `false`): Whether to run `dump-bayesian-calibration` before the relevance operations.
+  It can take longer than all the relevance operations together, since it runs a query per calibration field for every evaluated query.
+  `bayesian_calibration_fields`, `bayesian_candidate_scores` and `bayesian_candidate_depths` only apply when it is `true`.
 * `bayesian_calibration_fields` (default: the lexical fields and every semantic field, per-field vectors included): Fields whose bayesian calibration is recorded, one at a time.
 * `bayesian_candidate_scores` (default: `true`): Whether `dump-bayesian-calibration` also records every field's probability for each query's candidates.
 * `bayesian_candidate_depths` (default: 1000 for lexical and 100 for semantic fields): Number of each field's top hits that become candidates.
@@ -217,6 +219,9 @@ Every relevance operation stores, next to the mean nDCG, `query_ids` and the mat
 The per-query nDCG lists are JSON-encoded strings, because the metrics store would map an array of 128 or more floats as a `dense_vector` and then reject runs with a different number of queries.
 
 The data for reliability plots goes to `rally.log`, one JSON object per line after the prefix `bayesian-eval-dump`, in the same records as `dbpedia-entity-bayesian-eval` plus a `dataset` field:
+
+The `parameters`, `calibration-<field>` hits and `scores` records come from `dump-bayesian-calibration`, so only with `bayesian_calibration_dump: true`.
+The fused hits of the `bayesian` relevance operations are logged either way.
 
 * `"kind": "parameters"`: the `alpha`, `beta` and `baseRate` of each field and shard, read from a `_validate/query` explanation of a single-field bayesian `multi_match`.
 * `"kind": "hits"` with `"op": "calibration-<field>"`: each evaluated query's top `relevance_size` hits of a single-field bayesian `multi_match`, as `[id, score]` pairs.
