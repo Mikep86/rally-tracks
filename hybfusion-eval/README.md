@@ -14,6 +14,17 @@ It runs the same operations and strategies as [`dbpedia-entity-bayesian-eval`](.
 | Dataset | Documents | Test queries | Fields |
 |---|---|---|---|
 | ArguAna | 8,674 | 492 | title, body |
+| CQADupstackEnglishRetrieval | 40,221 | 549 | title, body |
+| CQADupstackGamingRetrieval | 45,301 | 558 | title, body |
+| CQADupstackGisRetrieval | 37,637 | 310 | title, body |
+| CQADupstackMathematicaRetrieval | 16,705 | 281 | title, body |
+| CQADupstackPhysicsRetrieval | 38,316 | 363 | title, body |
+| CQADupstackProgrammersRetrieval | 32,176 | 307 | title, body |
+| CQADupstackStatsRetrieval | 42,269 | 228 | title, body |
+| CQADupstackTexRetrieval | 68,184 | 1,017 | title, body |
+| CQADupstackUnixRetrieval | 47,382 | 375 | title, body |
+| CQADupstackWebmastersRetrieval | 17,405 | 177 | title, body |
+| CQADupstackWordpressRetrieval | 48,605 | 190 | title, body |
 | FiQA2018 | 57,638 | 648 | body |
 | NFCorpus | 3,633 | 323 | title, body |
 | SCIDOCS | 25,657 | 350 | title, body |
@@ -25,6 +36,7 @@ It runs the same operations and strategies as [`dbpedia-entity-bayesian-eval`](.
 | ToolRet | 44,453 | 7,960 | title, body, parameters, other, category |
 | Touche2020 | 382,545 | 49 | title, body |
 
+The 11 CQADupstack sets are the subforums of one StackExchange corpus, each a separate dataset.
 The lexical strategies query every field of the table by default, including the STaRK and ToolRet fields beyond `title` and `body`.
 The STaRK bundles are large: STaRKAmazon's `strong` vectors alone take 3.7 GB, and its `large` vectors about 9.8 GB.
 
