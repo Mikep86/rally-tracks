@@ -92,10 +92,15 @@ def write_documents(corpus_file, out_dir):
 def write_queries_and_qrels(queries_file, qrels_file, split, out_dir):
     import pyarrow.parquet as pq
 
-    qrels = pq.read_table(qrels_file).to_pylist()
-    qrels = [q for q in qrels if q["split"] == split]
-    judged = {q["query_id"] for q in qrels}
     queries = pq.read_table(queries_file, columns=["query_id", "text", "split"]).to_pylist()
+    # A blank query can't be evaluated: Elasticsearch rejects it (the rrf retriever with "[query] cannot be empty"). ToolRet has one.
+    blank = sorted(q["query_id"] for q in queries if q["split"] == split and not (q["text"] or "").strip())
+    if blank:
+        print(f"Dropped [{len(blank)}] blank queries: {blank}", file=sys.stderr)
+    blank = set(blank)
+    qrels = pq.read_table(qrels_file).to_pylist()
+    qrels = [q for q in qrels if q["split"] == split and q["query_id"] not in blank]
+    judged = {q["query_id"] for q in qrels}
     written = 0
     with bz2.open(os.path.join(out_dir, "queries.json.bz2"), "wt", encoding="utf-8") as out:
         for row, query in enumerate(queries):

@@ -22,7 +22,7 @@ It runs the same operations and strategies as [`dbpedia-entity-bayesian-eval`](.
 | STaRKPrime | 129,375 | 2,801 | title, body, type, relations |
 | SciFact | 5,183 | 300 | title, body |
 | TRECCOVID | 171,332 | 50 | title, body |
-| ToolRet | 44,453 | 7,961 | title, body, parameters, other, category |
+| ToolRet | 44,453 | 7,960 | title, body, parameters, other, category |
 | Touche2020 | 382,545 | 49 | title, body |
 
 The lexical strategies query every field of the table by default, including the STaRK and ToolRet fields beyond `title` and `body`.
