@@ -67,7 +67,7 @@ Before indexing, the `prepare-dataset` operation checks that the queries, qrels 
 
 ### Indexing
 
-At index time, a bulk param source looks up each document's vector of every requested model by `row` and writes it into the `_inference_fields` metadata field, so Elasticsearch skips inference for the `semantic_<model>` fields.
+At index time, a bulk param source looks up each document's vector of every requested model by `row` and writes it into the `_inference_fields` metadata field, so Elasticsearch skips inference for the `semantic_<model>_text` fields.
 Each document becomes a single chunk attributed to its `body` field (or `title` when it has no body).
 `bbq_disk` requires an Enterprise or trial license.
 
@@ -85,12 +85,12 @@ The track sets the `xpack.inference.skip_validate_and_start` cluster setting so 
 | Strategy | Request |
 |---|---|
 | `lexical` | `multi_match` (`best_fields`) on the lexical fields |
-| `semantic` | `semantic` query on `semantic_<model>` |
-| `bayesian` | `multi_match` (`bayesian`) on the lexical fields and `semantic_<model>` |
-| `linear_type` | `multi_match` (`linear`) on the lexical fields and `semantic_<model>` |
-| `rrf` | `rrf` retriever with the lexical fields and `semantic_<model>` as `fields` |
-| `linear` | `linear` retriever with the lexical fields and `semantic_<model>` as `fields` |
-| `linear_dfs` | `linear` retriever with the lexical fields and `semantic_<model>` as `fields` and the `fused` normalizer |
+| `semantic` | `semantic` query on `semantic_<model>_text`, or the op's `field` |
+| `bayesian` | `multi_match` (`bayesian`) on the lexical fields and `semantic_<model>_text` |
+| `linear_type` | `multi_match` (`linear`) on the lexical fields and `semantic_<model>_text` |
+| `rrf` | `rrf` retriever with the lexical fields and `semantic_<model>_text` as `fields` |
+| `linear` | `linear` retriever with the lexical fields and `semantic_<model>_text` as `fields` |
+| `linear_dfs` | `linear` retriever with the lexical fields and `semantic_<model>_text` as `fields` and the `fused` normalizer |
 
 `linear_dfs` runs one search, which Elasticsearch executes as `dfs_query_then_fetch`.
 Each shard gives every document in its window both a lexical and a vector score, and the vector scores are normalized across shards.
@@ -104,7 +104,33 @@ Example:
 [
   {"strategy": "semantic", "model": "strong"},
   {"strategy": "semantic", "model": "small"},
-  {"strategy": "bayesian", "fields": ["title", "body", "semantic_strong", "semantic_small"], "name": "relevance-bayesian-2models"}
+  {"strategy": "bayesian", "fields": ["title", "body", "semantic_strong_text", "semantic_small_text"], "name": "relevance-bayesian-2models"}
+]
+```
+
+### Per-field vectors
+
+`semantic_<model>_text` holds the model's vector of `text`, the concatenation `title + " " + body`.
+Some datasets also have vectors of single fields, listed per model in the registry's `field_vectors`.
+Each `"<model>.<field>"` entry of the `field_vectors` track parameter is indexed as a `semantic_<model>_<field>` field, which uses the model's inference endpoint.
+Its model must be one of `models`.
+In a race over several datasets, each dataset indexes the entries it has, and the track fails to render only if no dataset of the race has an entry.
+
+Only documents that have the field get a vector, so a missing field is an absent signal rather than the vector of an empty string.
+The field's vectors come from `emb/<model>.<field>/` in the bundle, with `present.npy`, which marks the documents that have the field:
+
+```
+gcloud storage cp 'gs://elastic-ml-hybfusion/emb/ToolRet/strong.parameters/corpus_*.npy' 'gs://elastic-ml-hybfusion/emb/ToolRet/strong.parameters/present.npy' /path/to/bundles/hybfusion-ToolRet/emb/strong.parameters/
+```
+
+Queries have one vector per model whatever the field, so the field's `queries.npy` is not needed.
+Strategies fuse per-field vectors through `fields`, and a `semantic` op queries one through `field`.
+Example on ToolRet with `field_vectors: ["strong.title", "strong.parameters"]`:
+
+```json
+[
+  {"strategy": "semantic", "field": "semantic_strong_parameters"},
+  {"strategy": "linear_type", "fields": ["title", "body", "parameters", "semantic_strong_text", "semantic_strong_title", "semantic_strong_parameters"], "name": "relevance-linear_type-perfield"}
 ]
 ```
 
@@ -144,7 +170,8 @@ This track accepts the following parameters with Rally 0.8.0+ using `--track-par
 * `dataset`: A dataset of `registry.j2`.
 * `datasets`: A list of datasets of `registry.j2`, evaluated in that order (see [Several datasets in one race](#several-datasets-in-one-race)).
   Set exactly one of `dataset` and `datasets`.
-* `models` (default: `["strong"]`): Models whose vectors are indexed, one `semantic_<model>` field each.
+* `models` (default: `["strong"]`): Models whose vectors are indexed, one `semantic_<model>_text` field each.
+* `field_vectors` (default: none): Per-field vectors to index as `"<model>.<field>"`, for example `["strong.title", "strong.parameters"]` (see [Per-field vectors](#per-field-vectors)).
   Every dataset must have vectors for every model.
 * `lexical_fields` (default: each dataset's `lexical_fields`): Fields that strategies query by default.
 * `data_dir` (default: `~/.rally/benchmarks/data`): Rally data directory holding the dataset bundles.
@@ -178,7 +205,7 @@ This track accepts the following parameters with Rally 0.8.0+ using `--track-par
   ]
   ```
 * `bayesian_calibration_dump` (default: `true`): Whether to run `dump-bayesian-calibration` before the relevance operations.
-* `bayesian_calibration_fields` (default: the lexical fields and every `semantic_<model>` field): Fields whose bayesian calibration is recorded, one at a time.
+* `bayesian_calibration_fields` (default: the lexical fields and every semantic field, per-field vectors included): Fields whose bayesian calibration is recorded, one at a time.
 * `bayesian_candidate_scores` (default: `true`): Whether `dump-bayesian-calibration` also records every field's probability for each query's candidates.
 * `bayesian_candidate_depths` (default: 1000 for lexical and 100 for semantic fields): Number of each field's top hits that become candidates.
   Fields not listed use `relevance_size`.

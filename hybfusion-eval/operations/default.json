@@ -63,6 +63,7 @@
   "data-dir": {{ _data_dir | tojson }},
   "corpus": {{ d.corpus | tojson }},
   "models": {{ _models | tojson }},
+  "field-vectors": {{ d.field_vectors | tojson }},
   "model-settings": {{ registry.MODELS | tojson }},
   "document-count": {{ d.ds.documents["document-count"] }}
 },
@@ -87,16 +88,19 @@
           "type": "text"
         },
         {%- endfor %}
-        {%- for m in _models %}
-        {{ ("semantic_" ~ m) | tojson }}: {
+        {%- set semantic_fields = [] %}
+        {%- for m in _models %}{% set _ = semantic_fields.append({"name": "semantic_" ~ m ~ "_text", "model": m}) %}{% endfor %}
+        {%- for fv in d.field_vectors %}{% set _ = semantic_fields.append({"name": fv.name, "model": fv.model}) %}{% endfor %}
+        {%- for sf in semantic_fields %}
+        {{ sf.name | tojson }}: {
           "type": "semantic_text",
-          "inference_id": {{ ("mock-" ~ m) | tojson }},
+          "inference_id": {{ ("mock-" ~ sf.model) | tojson }},
           "chunking_settings": {
             "strategy": "none"
           },
           "index_options": {
             "dense_vector": {
-              "type": {{ registry.MODELS[m].index_type | tojson }}
+              "type": {{ registry.MODELS[sf.model].index_type | tojson }}
             }
           }
         }{{ "," if not loop.last }}
@@ -113,6 +117,7 @@
   "data-dir": {{ _data_dir | tojson }},
   "corpus": {{ d.corpus | tojson }},
   "models": {{ _models | tojson }},
+  "field-vectors": {{ d.field_vectors | tojson }},
   "model-settings": {{ registry.MODELS | tojson }},
   "bulk-size": {{ initial_indexing_bulk_size | default(200) }},
   "ingest-percentage": {{ initial_indexing_ingest_percentage | default(100) }}
@@ -154,6 +159,7 @@
   "corpus": {{ d.corpus | tojson }},
   "lexical-fields": {{ d.lexical_fields | tojson }},
   "models": {{ _models | tojson }},
+  "field-vectors": {{ d.field_vectors | tojson }},
   "size": {{ relevance_size | default(100) }},
   {%- if bayesian_calibration_fields is defined %}
   "fields": {{ bayesian_calibration_fields | tojson }},

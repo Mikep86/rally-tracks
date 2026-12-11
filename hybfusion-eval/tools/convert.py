@@ -39,9 +39,14 @@ def fetch_parquet(dataset, cache_dir):
 
 def available_models(dataset):
     listing = run("gcloud", "storage", "ls", f"{BUCKET}/emb/{dataset}/")
-    models = (line.rstrip("/").rsplit("/", 1)[-1] for line in listing.split() if line.endswith("/"))
-    # <model>.title holds title-only vectors with a present.npy mask, which the track does not read
-    return sorted(m for m in models if "." not in m)
+    """The models with vectors of text, and per model the fields with their own vectors (<model>.<field>/)."""
+    names = sorted(line.rstrip("/").rsplit("/", 1)[-1] for line in listing.split() if line.endswith("/"))
+    field_vectors = {}
+    for name in names:
+        if "." in name:
+            model, field = name.split(".", 1)
+            field_vectors.setdefault(model, []).append(field)
+    return [name for name in names if "." not in name], field_vectors
 
 
 def write_documents(corpus_file, out_dir):
@@ -125,14 +130,16 @@ def main():
     if n_queries == 0:
         sys.exit(f"No [{args.split}] queries with qrels in [{args.dataset}]")
     fields = documents.pop("fields")
+    models, field_vectors = available_models(args.dataset)
     entry = {
         "fields": fields,
         "lexical_fields": fields,
         "eval_split": args.split,
         "queries": n_queries,
         "qrels": n_qrels,
-        "models": available_models(args.dataset),
+        "models": models,
         "documents": documents,
+        "field_vectors": field_vectors,
     }
     print(f"Wrote [{out_dir}]", file=sys.stderr)
     print(f"{json.dumps(args.dataset)}: {json.dumps(entry)},")

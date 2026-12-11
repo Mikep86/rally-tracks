@@ -39,8 +39,13 @@ LEXICAL_CANDIDATE_DEPTH: int = 1000
 SEMANTIC_CANDIDATE_DEPTH: int = 100
 
 
-def semantic_field(model: str) -> str:
-    return f"semantic_{model}"
+def semantic_field(model: str, field: str = "text") -> str:
+    """The semantic_text field of a model's vectors of a source field; the default vectors embed text = title + " " + body."""
+    return f"semantic_{model}_{field}"
+
+
+def field_vector_semantic_fields(field_vectors: list) -> list:
+    return [semantic_field(fv["model"], fv["field"]) for fv in field_vectors]
 
 
 def inference_id(model: str) -> str:
@@ -93,6 +98,8 @@ def relevance_op_name(strategy_params: dict) -> str:
         name += f"-{strategy_params['normalizer']}"
     if "model" in strategy_params:
         name += f"-{strategy_params['model']}"
+    if "field" in strategy_params:
+        name += f"-{strategy_params['field']}"
     return name
 
 
@@ -106,8 +113,12 @@ def read_qrels(qrels_input_file):
 
 
 def read_queries(queries_input_file):
+    # The custom inference service rejects requests whose substituted body still contains "${...}", such as ToolRet's
+    # "Expand the product ${4(x-5)(x+8)}$." Splitting "${" leaves the analyzed terms unchanged.
     with bz2.open(queries_input_file, "rt") as input_file:
-        return [{"query_id": q["query_id"], "text": q["text"], "row": q["row"]} for q in map(json.loads, input_file)]
+        return [
+            {"query_id": q["query_id"], "text": q["text"].replace("${", "$ {"), "row": q["row"]} for q in map(json.loads, input_file)
+        ]
 
 
 def utf16_length(text: str) -> int:
@@ -117,8 +128,9 @@ def utf16_length(text: str) -> int:
 
 class ShardedVectors:
     """
-    One model's vectors as stored in gs://elastic-ml-hybfusion/emb/<dataset>/<model>/: float32 .npy files that, concatenated,
-    hold one row per document (corpus_*.npy) or query (queries.npy). The files are memory-mapped and looked up by row.
+    One model's vectors as stored in gs://elastic-ml-hybfusion/emb/<dataset>/<model>/ (or <model>.<field>/ for one field's
+    vectors): float32 .npy files that, concatenated, hold one row per document (corpus_*.npy) or query (queries.npy). The files
+    are memory-mapped and looked up by row.
     """
 
     def __init__(self, files, dims):
@@ -136,8 +148,8 @@ class ShardedVectors:
         self.rows = self._starts[-1]
 
     @classmethod
-    def corpus(cls, bundle, model, dims):
-        return cls(sorted(glob.glob(os.path.join(bundle, "emb", model, "corpus_*.npy"))), dims)
+    def corpus(cls, bundle, vector_dir, dims):
+        return cls(sorted(glob.glob(os.path.join(bundle, "emb", vector_dir, "corpus_*.npy"))), dims)
 
     @classmethod
     def queries(cls, bundle, model, dims):
@@ -148,14 +160,29 @@ class ShardedVectors:
         shard = bisect.bisect_right(self._starts, row) - 1
         return self._arrays[shard][row - self._starts[shard]]
 
-    def check_norms(self, description):
+    def check_norms(self, description, present=None):
         import numpy as np
 
-        step = max(1, self.rows // NORM_SAMPLE_ROWS)
-        norms = [float(np.linalg.norm(self[row])) for row in range(0, self.rows, step)]
+        # Rows of documents without the field are zero vectors, so only present rows are sampled
+        rows = np.flatnonzero(present) if present is not None else np.arange(self.rows)
+        step = max(1, len(rows) // NORM_SAMPLE_ROWS)
+        norms = [float(np.linalg.norm(self[int(row)])) for row in rows[::step]]
         worst = max(norms, key=lambda n: abs(n - 1.0))
         if abs(worst - 1.0) > NORM_TOLERANCE:
             raise ValueError(f"{description} are not L2-normalized (a sampled norm is [{worst}]); the model needs cosine similarity")
+
+
+def load_present(bundle, vector_dir, document_count):
+    """present.npy of one field's vectors: whether each document has the field. Rows without it hold zero vectors."""
+    import numpy as np
+
+    path = os.path.join(bundle, "emb", vector_dir, "present.npy")
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Missing [{path}]; copy it from the bucket with the field's vectors (see the track README)")
+    present = np.load(path)
+    if present.dtype != np.bool_ or present.shape != (document_count,):
+        raise ValueError(f"[{path}] holds {present.dtype} {present.shape} but [{document_count}] booleans are expected")
+    return present
 
 
 class PrepareDatasetRunner:
@@ -196,6 +223,22 @@ class PrepareDatasetRunner:
             corpus.check_norms(f"Model [{model}]'s document vectors")
             queries.check_norms(f"Model [{model}]'s query vectors")
             logger.info("Model [%s]: [%s] document and [%s] query vectors of [%s] dimensions", model, corpus.rows, queries.rows, dims)
+        # A field's queries.npy is a copy of its model's, so the mock embedding server's vectors of the model serve it too
+        for fv in params.get("field-vectors", []):
+            dims = params["model-settings"][fv["model"]]["dims"]
+            try:
+                corpus = ShardedVectors.corpus(bundle, fv["dir"], dims)
+            except FileNotFoundError:
+                raise FileNotFoundError(
+                    f"Missing vectors [{fv['dir']}] in [{bundle}/emb/{fv['dir']}]; copy them from the bucket (see the track README)"
+                )
+            if corpus.rows != params["document-count"]:
+                raise ValueError(
+                    f"Vectors [{fv['dir']}] have [{corpus.rows}] rows but the corpus has [{params['document-count']}] documents"
+                )
+            present = load_present(bundle, fv["dir"], params["document-count"])
+            corpus.check_norms(f"Vectors [{fv['dir']}]", present)
+            logger.info("Vectors [%s]: [%s] of [%s] documents have the field", fv["dir"], int(present.sum()), corpus.rows)
 
     def __repr__(self, *args, **kwargs):
         return "prepare-dataset"
@@ -207,7 +250,9 @@ class SemanticBulkParamSource:
     reaches its semantic_text field through _inference_fields, which makes Elasticsearch skip inference at index time:
 
     - "row" is removed and used to look up the document's vector of each model.
-    - _inference_fields.semantic_<model> carries one chunk with that vector, spanning the chunk source field.
+    - _inference_fields.semantic_<model>_text carries one chunk with that vector, spanning the chunk source field.
+    - _inference_fields.semantic_<model>_<field> of each field vector carries one chunk spanning that field, only for documents
+      that have the field, so a missing field is an absent vector rather than a zero one.
     - The bulk action line gets _id=<docid>.
     """
 
@@ -215,6 +260,7 @@ class SemanticBulkParamSource:
         self._inner = BulkIndexParamSource(track, params, **kwargs)
         self._bundle = bundle_dir(params)
         self._models = {m: params["model-settings"][m] for m in params["models"]}
+        self._field_vectors = params.get("field-vectors", [])
         self.infinite = self._inner.infinite
 
     @property
@@ -223,16 +269,20 @@ class SemanticBulkParamSource:
         return self._inner.corpora
 
     def partition(self, partition_index, total_partitions):
-        return _SemanticBulkPartition(self._inner.partition(partition_index, total_partitions), self._bundle, self._models)
+        return _SemanticBulkPartition(
+            self._inner.partition(partition_index, total_partitions), self._bundle, self._models, self._field_vectors
+        )
 
 
 class _SemanticBulkPartition:
-    def __init__(self, inner, bundle, models):
+    def __init__(self, inner, bundle, models, field_vectors):
         self._inner = inner
         self._bundle = bundle
         self._models = models
+        self._field_vectors = field_vectors
         # Opened on first use, in the process that indexes
         self._vectors = None
+        self._field_vector_data = None
         self.infinite = inner.infinite
 
     @property
@@ -245,6 +295,10 @@ class _SemanticBulkPartition:
     def params(self):
         if self._vectors is None:
             self._vectors = {m: ShardedVectors.corpus(self._bundle, m, s["dims"]) for m, s in self._models.items()}
+            self._field_vector_data = []
+            for fv in self._field_vectors:
+                vectors = ShardedVectors.corpus(self._bundle, fv["dir"], self._models[fv["model"]]["dims"])
+                self._field_vector_data.append((fv, vectors, load_present(self._bundle, fv["dir"], vectors.rows)))
         p = self._inner.params()
         body = p["body"]
         body_was_str = isinstance(body, str)
@@ -268,24 +322,35 @@ class _SemanticBulkPartition:
         out.append(b"")
         return b"\n".join(out)
 
+    def _inference_field(self, model, source_field, text, vector):
+        return {
+            "inference": {
+                "inference_id": inference_id(model),
+                "model_settings": model_settings(self._models[model]),
+                "chunks": {source_field: [{"start_offset": 0, "end_offset": utf16_length(text), "embeddings": vector.tolist()}]},
+            }
+        }
+
     def _rewrite_doc(self, doc):
         row = doc.pop("row")
         source_field = next(
             (f for f in CHUNK_SOURCE_FIELDS if f in doc), next(f for f, v in doc.items() if f != "docid" and isinstance(v, str))
         )
-        end_offset = utf16_length(doc[source_field])
-        doc["_inference_fields"] = {
-            semantic_field(model): {
-                "inference": {
-                    "inference_id": inference_id(model),
-                    "model_settings": model_settings(settings),
-                    "chunks": {
-                        source_field: [{"start_offset": 0, "end_offset": end_offset, "embeddings": self._vectors[model][row].tolist()}]
-                    },
-                }
-            }
-            for model, settings in self._models.items()
+        inference_fields = {
+            semantic_field(model): self._inference_field(model, source_field, doc[source_field], self._vectors[model][row])
+            for model in self._models
         }
+        for fv, vectors, present in self._field_vector_data:
+            if bool(present[row]) != (fv["field"] in doc):
+                raise ValueError(
+                    f"Document [{doc['docid']}] {'lacks' if present[row] else 'has'} field [{fv['field']}] but [{fv['dir']}/present.npy] "
+                    f"says otherwise; the vectors do not match the documents"
+                )
+            if present[row]:
+                inference_fields[semantic_field(fv["model"], fv["field"])] = self._inference_field(
+                    fv["model"], fv["field"], doc[fv["field"]], vectors[row]
+                )
+        doc["_inference_fields"] = inference_fields
         return doc
 
 
@@ -601,13 +666,13 @@ class RelevanceRunner:
 
 class BayesianCalibrationParamSource(_DatasetParamSource):
     """
-    Fields default to the lexical fields plus every indexed model's semantic field; candidate depths default to
+    Fields default to the lexical fields plus every indexed semantic field, field vectors included; candidate depths default to
     LEXICAL_CANDIDATE_DEPTH for lexical and SEMANTIC_CANDIDATE_DEPTH for semantic fields.
     """
 
     def __init__(self, track, params, **kwargs):
         super().__init__(track, params, **kwargs)
-        semantic_fields = [semantic_field(m) for m in self._models]
+        semantic_fields = [semantic_field(m) for m in self._models] + field_vector_semantic_fields(params.get("field-vectors", []))
         self._fields = params.get("fields", self._lexical_fields + semantic_fields)
         default_depths = {f: SEMANTIC_CANDIDATE_DEPTH if f in semantic_fields else LEXICAL_CANDIDATE_DEPTH for f in self._fields}
         self._candidate_depths = params.get("candidate-depths", default_depths)

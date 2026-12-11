@@ -15,6 +15,16 @@
   {"strategy": "linear", "normalizer": "minmax", "rank_window_size": 100},
   {"strategy": "linear_dfs"}
 ]) %}
+{#- Per-field vectors to index, as "<model>.<field>"; each dataset indexes the ones it has #}
+{%- set _field_vectors = field_vectors | default([]) %}
+{%- for entry in _field_vectors %}
+{%- if "." not in entry %}{{ registry.track_parameter_field_vectors_has_an_entry_that_is_not_model_dot_field.error }}{% endif %}
+{%- set parts = entry.split(".", 1) %}
+{%- if parts[0] not in _models %}{{ registry.track_parameter_field_vectors_has_a_model_not_in_models.error }}{% endif %}
+{%- set ns = namespace(found=false) %}
+{%- for key in _dataset_keys if key in registry.DATASETS and parts[1] in registry.DATASETS[key].field_vectors.get(parts[0], []) %}{% set ns.found = true %}{% endfor %}
+{%- if not ns.found %}{{ registry.track_parameter_field_vectors_has_an_entry_that_no_dataset_of_the_race_has.error }}{% endif %}
+{%- endfor %}
 {%- for op in _relevance_ops if op.datasets is defined %}{% for key in op.datasets %}{% if key not in registry.DATASETS %}{{ registry.relevance_op_datasets_has_a_key_not_in_registry.error }}{% endif %}{% endfor %}{% endfor %}
 {#- One entry per dataset, in race order; the operations and the challenge repeat their per-dataset part for each #}
 {%- set _datasets = [] %}
@@ -24,6 +34,11 @@
 {%- for m in _models %}{% if m not in ds.models or m not in registry.MODELS %}{{ registry.track_parameter_models_has_a_model_without_vectors_for_a_dataset.error }}{% endif %}{% endfor %}
 {%- set ops = [] %}
 {%- for op in _relevance_ops if op.datasets is not defined or key in op.datasets %}{% set _ = ops.append(op) %}{% endfor %}
+{%- set fvs = [] %}
+{%- for entry in _field_vectors %}
+{%- set parts = entry.split(".", 1) %}
+{%- if parts[1] in ds.field_vectors.get(parts[0], []) %}{% set _ = fvs.append({"model": parts[0], "field": parts[1], "name": "semantic_" ~ parts[0] ~ "_" ~ parts[1], "dir": entry}) %}{% endif %}
+{%- endfor %}
 {%- set _ = _datasets.append({
   "key": key,
   "ds": ds,
@@ -31,12 +46,13 @@
   "corpus": "hybfusion-" ~ key,
   "suffix": "-" ~ (key | lower),
   "lexical_fields": lexical_fields | default(ds.lexical_fields),
+  "field_vectors": fvs,
   "ops": ops
 }) %}
 {%- endfor %}
 {%- macro relevance_op_name(op, d) -%}
 {%- if op.name is defined -%}{{ op.name }}{%- else -%}
-relevance-{{ op.strategy }}{{ ("-" ~ op.rank_constant) if op.rank_constant is defined }}{{ ("-" ~ op.normalizer) if op.normalizer is defined }}{{ ("-" ~ op.model) if op.model is defined }}
+relevance-{{ op.strategy }}{{ ("-" ~ op.rank_constant) if op.rank_constant is defined }}{{ ("-" ~ op.normalizer) if op.normalizer is defined }}{{ ("-" ~ op.model) if op.model is defined }}{{ ("-" ~ op.field) if op.field is defined }}
 {%- endif -%}{{ d.suffix }}
 {%- endmacro %}
 {
