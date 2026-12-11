@@ -6,7 +6,8 @@ Usage:
     python tools/track_params.py <config> --help
 
 To add a config, write an add_arguments(parser) function for its args and a params(args) function returning its track
-params (without "datasets", which every config takes), then register both in CONFIGS.
+params (without "datasets", which every config takes), then register both in CONFIGS with the config's default datasets
+(None to make --datasets required).
 The first line of params' docstring is the config's summary in --help.
 """
 
@@ -52,25 +53,51 @@ def lexical_dense_params(args):
     return {"models": args.models, "lexical_fields": args.lexical_fields, "relevance_ops": ops}
 
 
+def local_arguments(parser):
+    parser.add_argument("--model", default="strong", help="Model to index and fuse. Default: strong")
+    parser.add_argument("--strategies", nargs="+", choices=list(STRATEGIES), default=list(STRATEGIES), help="Default: all")
+    parser.add_argument("--lexical-fields", nargs="+", default=["text"], help="Default: text")
+
+
+def local_params(args):
+    """
+    Local evaluation in 10 to 15 minutes.
+
+    One model fused with BM25 over the lexical fields on a few small datasets, one op per strategy plus one lexical op.
+    Used by tools/local_eval.py.
+    """
+    ops = [{"strategy": "lexical"}, *strategy_ops(args.model, args.strategies)]
+    return {"models": [args.model], "lexical_fields": args.lexical_fields, "relevance_ops": ops}
+
+
+# name: (add_arguments, params, default datasets or None)
 CONFIGS = {
-    "lexical-dense": (lexical_dense_arguments, lexical_dense_params),
+    "lexical-dense": (lexical_dense_arguments, lexical_dense_params, None),
+    "local": (local_arguments, local_params, ["NFCorpus", "SciFact", "ArguAna"]),
 }
 
 
-def main():
+def track_params(argv=None):
+    """Parses a config and its args (sys.argv when None) and returns its track params."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     subparsers = parser.add_subparsers(dest="config", required=True)
-    for name, (add_arguments, params) in CONFIGS.items():
+    for name, (add_arguments, params, default_datasets) in CONFIGS.items():
         subparser = subparsers.add_parser(
             name, help=inspect.getdoc(params).split("\n")[0], description=inspect.getdoc(params),
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
-        subparser.add_argument("--datasets", nargs="+", required=True, help="Registry datasets, evaluated in this order")
+        subparser.add_argument(
+            "--datasets", nargs="+", required=default_datasets is None, default=default_datasets,
+            help="Registry datasets, evaluated in this order" + (f". Default: {' '.join(default_datasets)}" if default_datasets else ""),
+        )
         add_arguments(subparser)
         subparser.set_defaults(params=params)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    return {"datasets": args.datasets, **args.params(args)}
 
-    print(json.dumps({"datasets": args.datasets, **args.params(args)}, indent=2))
+
+def main():
+    print(json.dumps(track_params(), indent=2))
 
 
 if __name__ == "__main__":

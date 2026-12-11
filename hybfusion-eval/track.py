@@ -658,6 +658,19 @@ class RelevanceRunner:
             "Relevance results: %s",
             {key: value for key, value in result.items() if key not in ("query_ids", "ndcg_10_per_query_json", "ndcg_100_per_query_json")},
         )
+        # Per-query nDCG in the log too, so that a race without a metrics store can be compared per query (tools/local_eval.py)
+        log_dump(
+            {
+                "kind": "ndcg",
+                "dataset": dataset,
+                "op": op_name,
+                "strategy": strategy_params["strategy"],
+                "model": strategy_params.get("model"),
+                "query_ids": query_ids,
+                "ndcg_10": [round(v, 6) for v in per_query[10]],
+                "ndcg_100": [round(v, 6) for v in per_query[100]],
+            }
+        )
         return result
 
     def __repr__(self, *args, **kwargs):
