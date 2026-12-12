@@ -128,6 +128,13 @@
   "ingest-percentage": {{ initial_indexing_ingest_percentage | default(100) }}
 },
 {
+  "name": "check-document-count{{ d.suffix }}",
+  "operation-type": "check-document-count",
+  "index": {{ d.index | tojson }},
+  "document-count": {{ d.ds.documents["document-count"] }},
+  "ingest-percentage": {{ initial_indexing_ingest_percentage | default(100) }}
+},
+{
   "name": "force-merge{{ d.suffix }}",
   "operation-type": "force-merge",
   "index": {{ d.index | tojson }},

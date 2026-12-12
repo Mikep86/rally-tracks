@@ -55,6 +55,10 @@
       }
     },
     {
+      "name": "check-document-count{{ d.suffix }}",
+      "operation": "check-document-count{{ d.suffix }}"
+    },
+    {
       "name": "wait-until-merges-finish-after-index{{ d.suffix }}",
       "operation": {
         "operation-type": "index-stats",

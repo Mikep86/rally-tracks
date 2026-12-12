@@ -333,13 +333,17 @@ class _SemanticBulkPartition:
 
     def _rewrite_doc(self, doc):
         row = doc.pop("row")
+        # A document without any text field (FiQA2018 and TRECCOVID have some) gets no vector, since there is nothing to embed
         source_field = next(
-            (f for f in CHUNK_SOURCE_FIELDS if f in doc), next(f for f, v in doc.items() if f != "docid" and isinstance(v, str))
+            (f for f in CHUNK_SOURCE_FIELDS if f in doc),
+            next((f for f, v in doc.items() if f != "docid" and isinstance(v, str)), None),
         )
-        inference_fields = {
-            semantic_field(model): self._inference_field(model, source_field, doc[source_field], self._vectors[model][row])
-            for model in self._models
-        }
+        inference_fields = {}
+        if source_field is not None:
+            inference_fields = {
+                semantic_field(model): self._inference_field(model, source_field, doc[source_field], self._vectors[model][row])
+                for model in self._models
+            }
         for fv, vectors, present in self._field_vector_data:
             if bool(present[row]) != (fv["field"] in doc):
                 raise ValueError(
@@ -352,6 +356,27 @@ class _SemanticBulkPartition:
                 )
         doc["_inference_fields"] = inference_fields
         return doc
+
+
+class CheckDocumentCountRunner:
+    """
+    Fails the race when the index holds fewer documents than the corpus. Rally ends a bulk client without an error when its
+    param source raises StopIteration, so a bug there would otherwise go unnoticed and leave the index partly filled.
+    """
+
+    async def __call__(self, es, params):
+        index = params["index"]
+        expected = params["document-count"]
+        response = await es.count(index=index)
+        actual = response["count"]
+        if params.get("ingest-percentage", 100) < 100:
+            logger.info("Index [%s] holds [%s] of [%s] documents (ingest-percentage below 100)", index, actual, expected)
+        elif actual != expected:
+            raise ValueError(f"Index [{index}] holds [{actual}] documents but the corpus has [{expected}]")
+        return {"weight": 1, "unit": "ops", "success": True, "document-count": actual}
+
+    def __repr__(self, *args, **kwargs):
+        return "check-document-count"
 
 
 def _mock_server_paths(port):
@@ -815,6 +840,7 @@ def register(registry):
     registry.register_runner("start-mock-embedding-server", StartMockEmbeddingServerRunner(), async_runner=True)
     registry.register_runner("stop-mock-embedding-server", StopMockEmbeddingServerRunner(), async_runner=True)
     registry.register_runner("put-mock-inference-endpoints", PutMockInferenceEndpointsRunner(), async_runner=True)
+    registry.register_runner("check-document-count", CheckDocumentCountRunner(), async_runner=True)
     registry.register_runner("relevance", RelevanceRunner(), async_runner=True)
     registry.register_param_source("bayesian-calibration-param-source", BayesianCalibrationParamSource)
     registry.register_runner("bayesian-calibration", BayesianCalibrationRunner(), async_runner=True)
