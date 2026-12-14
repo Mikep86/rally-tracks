@@ -635,11 +635,17 @@ class RelevanceParamSource(_DatasetParamSource):
         super().__init__(track, params, **kwargs)
         self._strategy_params = strategy_params_without_datasets(params["strategy-params"])
         self._qrels = None
+        self._concurrency = params.get("concurrency", 1)
 
     def params(self):
         if self._qrels is None:
             self._qrels = read_qrels(os.path.join(self._bundle, QRELS_FILENAME))
-        return {**self._common_params(), "strategy-params": self._strategy_params, "qrels": self._qrels}
+        return {
+            **self._common_params(),
+            "strategy-params": self._strategy_params,
+            "qrels": self._qrels,
+            "concurrency": self._concurrency,
+        }
 
 
 class RelevanceRunner:
@@ -655,28 +661,34 @@ class RelevanceRunner:
         size = params["size"]
         op_name = relevance_op_name(strategy_params)
         dump_hits = strategy_params["strategy"] == "bayesian"
+        queries = params["queries"]
+        semaphore = asyncio.Semaphore(max(1, params["concurrency"]))
+
+        async def search(query):
+            async with semaphore:
+                # perform_request rather than es.search: the client bundled with Rally rejects body keys it doesn't know, like retriever
+                response = await es.perform_request(
+                    method="POST",
+                    path=f"/{params['index']}/_search",
+                    params={"request_cache": "false"},
+                    headers={"Content-Type": "application/json"},
+                    body=build_search_body(strategy_params, query["text"], size, params["lexical-fields"], params["models"]),
+                )
+            return response["hits"]["hits"]
+
+        all_hits = await asyncio.gather(*(search(query) for query in queries))
         results = defaultdict(dict)
-        query_ids = []
-        for query in params["queries"]:
-            query_ids.append(query["query_id"])
-            # perform_request rather than es.search: the client bundled with Rally rejects body keys it doesn't know, like retriever
-            response = await es.perform_request(
-                method="POST",
-                path=f"/{params['index']}/_search",
-                params={"request_cache": "false"},
-                headers={"Content-Type": "application/json"},
-                body=build_search_body(strategy_params, query["text"], size, params["lexical-fields"], params["models"]),
-            )
-            hits = response["hits"]["hits"]
+        query_ids = [query["query_id"] for query in queries]
+        for query_id, hits in zip(query_ids, all_hits):
             for hit in hits:
-                results[query["query_id"]][hit["_id"]] = hit["_score"]
+                results[query_id][hit["_id"]] = hit["_score"]
             if dump_hits:
                 log_dump(
                     {
                         "kind": "hits",
                         "dataset": dataset,
                         "op": op_name,
-                        "query_id": query["query_id"],
+                        "query_id": query_id,
                         "hits": [[h["_id"], h["_score"]] for h in hits],
                     }
                 )

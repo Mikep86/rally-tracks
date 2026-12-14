@@ -206,6 +206,8 @@ This track accepts the following parameters with Rally 0.8.0+ using `--track-par
 * `bayesian_estimate_settle_seconds` (default: 0): Seconds to sleep after the bayesian wait step succeeds, so that the estimate for the final force-merged segment can finish (for example 300).
 * `vector_index_type` (default: each model's `index_type` in `registry.j2`): `dense_vector` index type of every semantic field, for example `flat` for exact kNN.
 * `relevance_size` (default: 100): Number of hits retrieved per query.
+* `relevance_concurrency` (default: 8): Number of a dataset's queries in flight at once in each relevance task.
+  Results don't depend on it, because hits are collected per query.
 * `relevance_ops`: List of strategy configurations to evaluate.
   Each entry needs `strategy` and accepts `model`, `fields`, `field` (`semantic`), `rank_window_size`, `rank_constant` (`rrf`), `normalizer` (`linear`), `name` and `datasets`.
   The task name is `name`, or one built from the strategy and its options, followed by `-<dataset>`.

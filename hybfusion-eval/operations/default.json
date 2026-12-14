@@ -211,6 +211,7 @@
   "lexical-fields": {{ d.lexical_fields | tojson }},
   "models": {{ _models | tojson }},
   "size": {{ relevance_size | default(100) }},
+  "concurrency": {{ relevance_concurrency | default(8) }},
   "strategy-params": {{ op | tojson }},
   "include-in-reporting": false
 }
