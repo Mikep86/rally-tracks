@@ -6,7 +6,7 @@ Usage:
     python tools/track_params.py <config> --help
 
 To add a config, write an add_arguments(parser) function for its args and a params(args) function returning its track
-params (without "datasets", which every config takes), then register both in CONFIGS with the config's default datasets
+params (without "datasets" and "number_of_shards", which every config takes), then register both in CONFIGS with the config's default datasets
 (None to make --datasets required).
 The first line of params' docstring is the config's summary in --help.
 """
@@ -131,10 +131,13 @@ def track_params(argv=None):
             "--datasets", nargs="+", required=default_datasets is None, default=default_datasets,
             help="Registry datasets, evaluated in this order" + (f". Default: {' '.join(default_datasets)}" if default_datasets else ""),
         )
+        subparser.add_argument(
+            "--number-of-shards", type=int, default=1, help="Primary shards of every dataset's index. Default: 1",
+        )
         add_arguments(subparser)
         subparser.set_defaults(params=params)
     args = parser.parse_args(argv)
-    return {"datasets": args.datasets, **args.params(args)}
+    return {"datasets": args.datasets, "number_of_shards": args.number_of_shards, **args.params(args)}
 
 
 def main():
