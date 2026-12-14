@@ -37,7 +37,10 @@ def strategy_ops(model, strategies):
 def lexical_dense_arguments(parser):
     parser.add_argument("--models", nargs="+", required=True, help="Models to index and fuse, one at a time")
     parser.add_argument("--strategies", nargs="+", choices=list(STRATEGIES), default=list(STRATEGIES), help="Default: all")
-    parser.add_argument("--lexical-fields", nargs="+", default=["text"], help="Default: text")
+    parser.add_argument(
+        "--lexical-fields", nargs="+", default=["text"],
+        help="Default: text. 'registry' queries each dataset's registry lexical_fields, every text field equally weighted",
+    )
 
 
 def lexical_dense_params(args):
@@ -45,12 +48,17 @@ def lexical_dense_params(args):
     Lexical + dense baseline.
 
     Each model fused with BM25 over the lexical fields (by default "text", title + " " + body), one op per strategy and
-    model, plus one lexical op.
+    model, plus one lexical op. With --lexical-fields registry, each dataset's own lexical fields (the "Multiple lexical
+    fields" baseline).
     """
     ops = [{"strategy": "lexical"}]
     for model in args.models:
         ops.extend(strategy_ops(model, args.strategies))
-    return {"models": args.models, "lexical_fields": args.lexical_fields, "relevance_ops": ops}
+    params = {"models": args.models, "relevance_ops": ops}
+    if args.lexical_fields != ["registry"]:
+        # Left out, the track falls back to each dataset's registry lexical_fields
+        params["lexical_fields"] = args.lexical_fields
+    return params
 
 
 def local_arguments(parser):
