@@ -144,21 +144,17 @@
 },
 {
   "name": "wait-for-bayesian-estimate{{ d.suffix }}",
-  "operation-type": "search",
+  "operation-type": "wait-for-bayesian-estimate",
+  "param-source": "wait-for-bayesian-estimate-param-source",
+  "dataset": {{ d.key | tojson }},
   "index": {{ d.index | tojson }},
-  "body": {
-    "size": 1,
-    "query": {
-      "multi_match": {
-        "query": "estimate",
-        "type": "bayesian",
-        "fields": {{ d.lexical_fields | tojson }}
-      }
-    }
-  },
-  "retries": {{ bayesian_estimate_wait_retries | default(60) }},
-  "retry-on-error": true,
-  "retry-wait-period": 5,
+  "data-dir": {{ _data_dir | tojson }},
+  "corpus": {{ d.corpus | tojson }},
+  "lexical-fields": {{ d.lexical_fields | tojson }},
+  "models": {{ _models | tojson }},
+  "field-vectors": {{ d.field_vectors | tojson }},
+  "estimate-retries": {{ bayesian_estimate_wait_retries | default(360) }},
+  "estimate-wait-seconds": 5,
   "include-in-reporting": false
 },
 {

@@ -764,11 +764,82 @@ async def explain_query(es, index, query):
     response = await es.perform_request(
         method="POST",
         path=f"/{index}/_validate/query",
-        params={"explain": "true", "rewrite": "true"},
+        # all_shards: with rewrite, _validate/query explains one random shard otherwise
+        params={"explain": "true", "rewrite": "true", "all_shards": "true"},
         headers={"Content-Type": "application/json"},
         body={"query": query},
     )
     return [e.get("explanation", "") for e in response["explanations"]]
+
+
+def shard_parameters(explanations):
+    """The bayesian parameters in each shard's explanation; a shard without an estimate explains an error, so has none."""
+    return [{name: float(value) for name, value in PARAMETER_PATTERN.findall(e)} for e in explanations]
+
+
+class WaitForBayesianEstimateParamSource(_DatasetParamSource):
+    """Fields are the lexical fields plus every indexed semantic field, field vectors included."""
+
+    def __init__(self, track, params, **kwargs):
+        super().__init__(track, params, **kwargs)
+        semantic_fields = [semantic_field(m) for m in self._models] + field_vector_semantic_fields(params.get("field-vectors", []))
+        self._fields = self._lexical_fields + semantic_fields
+        # Not "retries" and "retry-wait-period", which Rally's runner wrapper would act on as well
+        self._retries = params.get("estimate-retries", 360)
+        self._wait_seconds = params.get("estimate-wait-seconds", 5)
+
+    def params(self):
+        return {
+            **self._common_params(),
+            "fields": self._fields,
+            "estimate-retries": self._retries,
+            "estimate-wait-seconds": self._wait_seconds,
+        }
+
+
+class WaitForBayesianEstimateRunner:
+    """
+    Waits until every shard has bayesian parameters for every field and holds the estimate of its current segments.
+    Each shard estimates all fields together on the generic thread pool whenever a refresh makes a new merged segment visible,
+    and keeps serving its previous parameters meanwhile, so parameters alone may predate the force merge. The wait therefore
+    also needs the generic pool idle, with the same parameters, on two polls in a row.
+    A query on a shard without parameters fails only that shard, so a search succeeding is not enough with several shards.
+    """
+
+    @staticmethod
+    async def _generic_active(es):
+        response = await es.perform_request(method="GET", path="/_nodes/stats/thread_pool")
+        return sum(node["thread_pool"]["generic"]["active"] for node in response["nodes"].values())
+
+    async def __call__(self, es, params):
+        index, fields = params["index"], params["fields"]
+        settings = await es.perform_request(method="GET", path=f"/{index}/_settings/index.number_of_shards")
+        shards = int(next(iter(settings.values()))["settings"]["index"]["number_of_shards"])
+        # A judged query, so that the mock embedding server can embed it for the semantic fields
+        probe = params["queries"][0]["text"]
+        previous = None
+        for attempt in range(params["estimate-retries"] + 1):
+            parameters = {}
+            for field in fields:
+                query = {"multi_match": {"query": probe, "type": "bayesian", "fields": [field]}}
+                parameters[field] = shard_parameters(await explain_query(es, index, query))
+            missing = [f for f, per_shard in parameters.items() if len(per_shard) != shards or any("alpha" not in p for p in per_shard)]
+            active = await self._generic_active(es)
+            ready = not missing and active == 0
+            if ready and parameters == previous:
+                logger.info("Bayesian parameters of [%s] after [%s] polls: %s", index, attempt + 1, parameters)
+                return {"weight": 1, "unit": "ops", "success": True, "polls": attempt + 1}
+            previous = parameters if ready else None
+            if attempt == params["estimate-retries"]:
+                break
+            await asyncio.sleep(params["estimate-wait-seconds"])
+        raise ValueError(
+            f"Bayesian estimate of [{index}] not ready after waiting: fields without parameters on every one of [{shards}] "
+            f"shards {missing}, [{active}] active generic threads"
+        )
+
+    def __repr__(self, *args, **kwargs):
+        return "wait-for-bayesian-estimate"
 
 
 class BayesianCalibrationRunner:
@@ -1046,13 +1117,12 @@ class SignalsDumpRunner:
 
         probe = queries[0]["text"]
         fields = lexical_fields + [semantic_field(m) for m in models]
-        # The track waits for the lexical fields' estimate only; the vector fields' parameters can follow later, and the text
-        # parameters can change once vector neighbours are known, so all are read together once every field has them
+        # The track's wait step already needs every field's parameters on every shard; this is a safety net
         for attempt in range(SIGNALS_ESTIMATE_RETRIES + 1):
             bayesian = {}
             for field in fields:
                 explanations = await explain_query(es, index, {"multi_match": {"query": probe, "type": "bayesian", "fields": [field]}})
-                bayesian[field] = [{name: float(value) for name, value in PARAMETER_PATTERN.findall(e)} for e in explanations]
+                bayesian[field] = shard_parameters(explanations)
             missing = [f for f, shards in bayesian.items() if not shards or any("alpha" not in p for p in shards)]
             if not missing:
                 break
@@ -1144,6 +1214,8 @@ def register(registry):
     registry.register_runner("stop-mock-embedding-server", StopMockEmbeddingServerRunner(), async_runner=True)
     registry.register_runner("put-mock-inference-endpoints", PutMockInferenceEndpointsRunner(), async_runner=True)
     registry.register_runner("check-document-count", CheckDocumentCountRunner(), async_runner=True)
+    registry.register_param_source("wait-for-bayesian-estimate-param-source", WaitForBayesianEstimateParamSource)
+    registry.register_runner("wait-for-bayesian-estimate", WaitForBayesianEstimateRunner(), async_runner=True)
     registry.register_runner("relevance", RelevanceRunner(), async_runner=True)
     registry.register_param_source("bayesian-calibration-param-source", BayesianCalibrationParamSource)
     registry.register_runner("bayesian-calibration", BayesianCalibrationRunner(), async_runner=True)

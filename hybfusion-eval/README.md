@@ -150,7 +150,8 @@ Example on ToolRet with `field_vectors: ["strong.title", "strong.parameters"]`:
 ]
 ```
 
-Bayesian BM25 parameters are estimated per shard after a merge, so the schedule force-merges the index and waits until a bayesian query succeeds before evaluating.
+Bayesian BM25 parameters are estimated per shard after a merge, so the schedule force-merges the index and waits for the estimate before evaluating.
+The wait needs parameters for every lexical and semantic field on every shard, an idle generic thread pool (where shards run their estimates), and the same parameters on two polls in a row.
 
 ### Several datasets in one race
 
@@ -202,8 +203,9 @@ This track accepts the following parameters with Rally 0.8.0+ using `--track-par
 * `initial_indexing_bulk_warmup` (default: 0)
 * `initial_indexing_ingest_percentage` (default: 100)
 * `force_merge_max_num_segments` (default: 1)
-* `bayesian_estimate_wait_retries` (default: 60): Number of 5 second retries while waiting for bayesian BM25 parameters.
-* `bayesian_estimate_settle_seconds` (default: 0): Seconds to sleep after the bayesian wait step succeeds, so that the estimate for the final force-merged segment can finish (for example 300).
+* `bayesian_estimate_wait_retries` (default: 360): Number of 5 second polls while waiting for bayesian BM25 parameters.
+* `bayesian_estimate_settle_seconds` (default: 0): Seconds to sleep after the bayesian wait step succeeds.
+  The wait step already covers the estimate of the final force-merged segment, so this is only a fallback.
 * `vector_index_type` (default: each model's `index_type` in `registry.j2`): `dense_vector` index type of every semantic field, for example `flat` for exact kNN.
 * `relevance_size` (default: 100): Number of hits retrieved per query.
 * `relevance_concurrency` (default: 8): Number of a dataset's queries in flight at once in each relevance task.
