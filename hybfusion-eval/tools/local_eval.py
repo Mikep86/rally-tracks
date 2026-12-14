@@ -12,7 +12,8 @@ Usage:
     python tools/local_eval.py main --keep-es
     python tools/local_eval.py my-change --baseline main --model strong_trunc --strategies linear_type rrf
 
-Arguments it doesn't know go to the "local" config (see python tools/track_params.py local --help).
+Arguments it doesn't know go to the config, "local" unless --config says otherwise (see python tools/track_params.py local --help).
+With --config signals it builds the signal cache of tools/fusion_lab.py instead.
 Set ESRALLY or pass --esrally when esrally is not on PATH.
 
 Rally imports every module of the track directory, so this one only uses the standard library.
@@ -191,6 +192,7 @@ def main():
     parser.add_argument("--es-start-timeout", type=int, default=900, help="Seconds to wait for the cluster. Default: 900")
     parser.add_argument("--esrally", default=os.environ.get("ESRALLY", "esrally"), help="Default: $ESRALLY, else esrally")
     parser.add_argument("--force", action="store_true", help="Overwrite an existing run with the same label")
+    parser.add_argument("--config", default="local", help="track_params.py config to race. Default: local (signals builds the offline cache)")
     args, config_args = parser.parse_known_args()
 
     if not re.fullmatch(r"[A-Za-z0-9._-]+", args.label):
@@ -204,7 +206,7 @@ def main():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from track_params import track_params  # noqa: PLC0415
 
-    params = track_params(["local", *config_args])
+    params = track_params([args.config, *config_args])
     params_path = os.path.join(run_dir, "params.json")
     json.dump(params, open(params_path, "w"), indent=2)
 

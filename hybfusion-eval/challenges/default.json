@@ -117,6 +117,12 @@
       "operation": "dump-bayesian-calibration{{ d.suffix }}"
     },
     {%- endif %}
+    {%- if signals_dump | default(false) %}
+    {
+      "name": "dump-signals{{ d.suffix }}",
+      "operation": "dump-signals{{ d.suffix }}"
+    },
+    {%- endif %}
     {%- for op in d.ops %}
     {
       "name": {{ relevance_op_name(op, d) | tojson }},

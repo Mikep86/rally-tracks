@@ -6,6 +6,7 @@ import glob
 import http.client
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -159,6 +160,22 @@ class ShardedVectors:
     def __getitem__(self, row):
         shard = bisect.bisect_right(self._starts, row) - 1
         return self._arrays[shard][row - self._starts[shard]]
+
+    def take(self, rows):
+        """The vectors of many rows at once, in the order given."""
+        import numpy as np
+
+        rows = np.asarray(rows, dtype=np.int64)
+        out = np.empty((len(rows), self._arrays[0].shape[1]), dtype=np.float32)
+        shards = np.searchsorted(self._starts, rows, side="right") - 1
+        for shard in np.unique(shards):
+            mask = shards == shard
+            out[mask] = self._arrays[shard][rows[mask] - self._starts[shard]]
+        return out
+
+    def chunks(self):
+        """(first row, array) of each file, in row order."""
+        return zip(self._starts, self._arrays)
 
     def check_norms(self, description, present=None):
         import numpy as np
@@ -730,6 +747,18 @@ class BayesianCalibrationParamSource(_DatasetParamSource):
 PARAMETER_PATTERN = re.compile(r"(alpha|beta|baseRate)=([-+0-9.eE]+)")
 
 
+async def explain_query(es, index, query):
+    """The rewritten query of each shard, as _validate/query explains it."""
+    response = await es.perform_request(
+        method="POST",
+        path=f"/{index}/_validate/query",
+        params={"explain": "true", "rewrite": "true"},
+        headers={"Content-Type": "application/json"},
+        body={"query": query},
+    )
+    return [e.get("explanation", "") for e in response["explanations"]]
+
+
 class BayesianCalibrationRunner:
     """
     Records what reliability plots of each bayesian signal need, through log_dump:
@@ -765,14 +794,7 @@ class BayesianCalibrationRunner:
         probe = queries[0]["text"]
         parameters = {}
         for field in fields:
-            response = await es.perform_request(
-                method="POST",
-                path=f"/{index}/_validate/query",
-                params={"explain": "true", "rewrite": "true"},
-                headers={"Content-Type": "application/json"},
-                body={"query": {"multi_match": {"query": probe, "type": "bayesian", "fields": [field]}}},
-            )
-            explanations = [e.get("explanation", "") for e in response["explanations"]]
+            explanations = await explain_query(es, index, self._field_query(field, probe))
             per_shard = []
             for explanation in explanations:
                 found = {name: float(value) for name, value in PARAMETER_PATTERN.findall(explanation)}
@@ -833,6 +855,275 @@ class BayesianCalibrationRunner:
         return "bayesian-calibration"
 
 
+SIGNALS_DIR: str = "~/.rally/hybfusion-signals"
+# Mirrors the vector anchors of BayesianBM25ShardEstimator: sampled documents as pseudo-queries, the mean score of their top
+# ANCHOR_NEIGHBORS neighbours (positive) and of random documents (random)
+SIGNALS_ESTIMATE_RETRIES: int = 120
+SIGNALS_ESTIMATE_WAIT_SECONDS: int = 5
+ANCHOR_SAMPLES: int = 1000
+ANCHOR_NEIGHBORS: int = 50
+LINEAR_BOOST_PATTERN = re.compile(r"\)\^([-+0-9.eE]+)$")
+
+
+def bfloat16(x):
+    """x rounded to bfloat16 (nearest, ties to even), kept as float32."""
+    import numpy as np
+
+    bits = np.ascontiguousarray(x, dtype=np.float32).view(np.uint32)
+    return ((bits + 0x7FFF + ((bits >> 16) & 1)) & 0xFFFF0000).view(np.float32)
+
+
+class Bfloat16Corpus:
+    """
+    Document vectors as semantic_text scores them: it stores float embeddings as bfloat16, while query vectors stay float, so
+    exact scores from the bundle's float32 vectors differ from Elasticsearch's by up to about 1e-4.
+    """
+
+    def __init__(self, vectors):
+        self._vectors = vectors
+        self.rows = vectors.rows
+
+    def take(self, rows):
+        return bfloat16(self._vectors.take(rows))
+
+    def chunks(self):
+        return ((start, bfloat16(array)) for start, array in self._vectors.chunks())
+
+
+def read_document_rows(bundle):
+    """
+    Each document's docid by row, and whether it has a vector: a document without any text field is indexed without one (see
+    _SemanticBulkPartition._rewrite_doc).
+    """
+    import numpy as np
+
+    path = os.path.join(bundle, "documents.json")
+    if os.path.exists(path):
+        lines = open(path, encoding="utf-8")
+    else:
+        lines = subprocess.run(["zstd", "-dc", path + ".zst"], capture_output=True, text=True, check=True).stdout.split("\n")
+    docids, has_vector = [], []
+    for line in lines:
+        if not line.strip():
+            continue
+        doc = json.loads(line)
+        if doc["row"] != len(docids):
+            raise ValueError(f"Document [{doc['docid']}] has row [{doc['row']}] but is line [{len(docids)}] of [{path}]")
+        docids.append(doc["docid"])
+        has_vector.append(any(k != "docid" and isinstance(v, str) for k, v in doc.items()))
+    return docids, np.array(has_vector)
+
+
+def exact_top_k(corpus, queries, k, has_vector):
+    """Rows and dot products of each query's k nearest documents, best first, over the documents that have a vector."""
+    import numpy as np
+
+    best_rows = np.zeros((len(queries), 0), dtype=np.int64)
+    best_scores = np.zeros((len(queries), 0), dtype=np.float32)
+    for start, array in corpus.chunks():
+        scores = queries @ np.asarray(array).T
+        scores[:, ~has_vector[start : start + array.shape[0]]] = -np.inf
+        rows = np.broadcast_to(np.arange(start, start + array.shape[0]), scores.shape)
+        scores = np.concatenate([best_scores, scores], axis=1)
+        rows = np.concatenate([best_rows, rows], axis=1)
+        keep = np.argpartition(-scores, min(k, scores.shape[1]) - 1, axis=1)[:, :k] if scores.shape[1] > k else np.argsort(-scores, axis=1)
+        best_scores = np.take_along_axis(scores, keep, axis=1)
+        best_rows = np.take_along_axis(rows, keep, axis=1)
+    order = np.argsort(-best_scores, axis=1, kind="stable")
+    return np.take_along_axis(best_rows, order, axis=1), np.take_along_axis(best_scores, order, axis=1)
+
+
+def corpus_mean(corpus, has_vector):
+    import numpy as np
+
+    total = np.zeros(corpus.take([0]).shape[1], dtype=np.float64)
+    for start, array in corpus.chunks():
+        total += np.asarray(array)[has_vector[start : start + array.shape[0]]].sum(axis=0, dtype=np.float64)
+    return (total / has_vector.sum()).astype(np.float32)
+
+
+def vector_anchors(corpus, has_vector):
+    """The positive and random anchors of the linear multi_match type, in Elasticsearch's dot_product score (1 + dot) / 2."""
+    import numpy as np
+
+    rng = np.random.default_rng(42)
+    candidates = np.flatnonzero(has_vector)
+    samples = rng.choice(candidates, size=min(ANCHOR_SAMPLES, len(candidates)), replace=False)
+    randoms = rng.choice(candidates, size=min(ANCHOR_SAMPLES, len(candidates)), replace=False)
+    vectors = corpus.take(samples)
+    rows, scores = exact_top_k(corpus, vectors, ANCHOR_NEIGHBORS + 1, has_vector)
+    neighbours = [s[r != row][:ANCHOR_NEIGHBORS] for row, r, s in zip(samples, rows, scores)]
+    positive = float(np.mean([(1 + n) / 2 for n in neighbours]))
+    pairs = vectors @ corpus.take(randoms).T
+    random = float(np.mean((1 + pairs[samples[:, None] != randoms[None, :]]) / 2))
+    return {"positive": positive, "random": random}
+
+
+class SignalsDumpParamSource(_DatasetParamSource):
+    def __init__(self, track, params, **kwargs):
+        super().__init__(track, params, **kwargs)
+        self._model_settings = {m: params["model-settings"][m] for m in self._models}
+        self._lexical_depth = params.get("lexical-depth", LEXICAL_CANDIDATE_DEPTH)
+        self._dense_depth = params.get("dense-depth", 2 * SEMANTIC_CANDIDATE_DEPTH)
+        self._signals_dir = params.get("signals-dir", SIGNALS_DIR)
+
+    def params(self):
+        return {
+            **self._common_params(),
+            "bundle": self._bundle,
+            "model-settings": self._model_settings,
+            "lexical-depth": self._lexical_depth,
+            "dense-depth": self._dense_depth,
+            "signals-dir": self._signals_dir,
+        }
+
+
+class SignalsDumpRunner:
+    """
+    Writes every signal a fusion method can use, for offline evaluation with tools/fusion_lab.py, to
+    <signals-dir>/<dataset>.npz:
+    - per query, the candidates: the union of each lexical field's top lexical-depth hits and each model's exact top
+      dense-depth documents;
+    - per candidate, the raw BM25 score of each lexical field (NaN where the field doesn't match) and the raw dot product with
+      each model's query vector (NaN for a document without a vector);
+    - per query and lexical field, the idf mass of the linear multi_match type (sum over query terms of idf * (k1 + 1)), read
+      from Elasticsearch's rewrite of a single-field linear multi_match;
+    - per query and model, the mean score of the corpus, (1 + q . mean) / 2, which the fused normalizer subtracts;
+    - per dataset, the bayesian parameters of every field, the linear vector anchors of every model and _validate/query
+      explanations of the linear type, from which Elasticsearch's own anchors can be read.
+    Dense signals are computed from the bundle's vectors, rounded to bfloat16 as semantic_text stores them, so they match
+    Elasticsearch's exact kNN scores whatever the index type.
+    """
+
+    @staticmethod
+    async def _search(es, index, body):
+        return await es.perform_request(
+            method="POST",
+            path=f"/{index}/_search",
+            params={"request_cache": "false"},
+            headers={"Content-Type": "application/json"},
+            body=body,
+        )
+
+    @staticmethod
+    async def _idf_mass(es, index, field, text):
+        # A single-field linear multi_match is the field's match query boosted by 1 / idf mass (0 when no query term occurs in the
+        # field, which Elasticsearch rewrites to MatchNoDocsQuery). _termvectors would give the term statistics too, but trips an
+        # assertion for terms that no document has.
+        explanations = await explain_query(es, index, {"multi_match": {"query": text, "type": "linear", "fields": [field]}})
+        found = LINEAR_BOOST_PATTERN.search(explanations[0]) if explanations else None
+        return 1.0 / float(found.group(1)) if found else 0.0
+
+    async def __call__(self, es, params):
+        import numpy as np
+
+        dataset, index, queries, bundle = params["dataset"], params["index"], params["queries"], params["bundle"]
+        lexical_fields, models = params["lexical-fields"], params["models"]
+        docids, has_vector = read_document_rows(bundle)
+        row_of = {d: i for i, d in enumerate(docids)}
+
+        corpora, dense_top, query_vectors, means, anchors = {}, {}, {}, {}, {}
+        for model in models:
+            dims = params["model-settings"][model]["dims"]
+            corpus = corpora[model] = Bfloat16Corpus(ShardedVectors.corpus(bundle, model, dims))
+            query_vectors[model] = ShardedVectors.queries(bundle, model, dims).take([q["row"] for q in queries])
+            dense_top[model] = exact_top_k(corpus, query_vectors[model], params["dense-depth"], has_vector)[0]
+            means[model] = corpus_mean(corpus, has_vector)
+            anchors[model] = vector_anchors(corpus, has_vector)
+            logger.info("Signals [%s]: model [%s] anchors %s", dataset, model, anchors[model])
+
+        probe = queries[0]["text"]
+        fields = lexical_fields + [semantic_field(m) for m in models]
+        # The track waits for the lexical fields' estimate only; the vector fields' parameters can follow later, and the text
+        # parameters can change once vector neighbours are known, so all are read together once every field has them
+        for attempt in range(SIGNALS_ESTIMATE_RETRIES + 1):
+            bayesian = {}
+            for field in fields:
+                explanations = await explain_query(es, index, {"multi_match": {"query": probe, "type": "bayesian", "fields": [field]}})
+                bayesian[field] = [{name: float(value) for name, value in PARAMETER_PATTERN.findall(e)} for e in explanations]
+            missing = [f for f, shards in bayesian.items() if not shards or any("alpha" not in p for p in shards)]
+            if not missing:
+                break
+            if attempt == SIGNALS_ESTIMATE_RETRIES:
+                raise ValueError(f"No bayesian parameters for {missing} of [{index}] after waiting; is the estimate failing?")
+            await asyncio.sleep(SIGNALS_ESTIMATE_WAIT_SECONDS)
+        logger.info("Signals [%s]: bayesian parameters %s", dataset, bayesian)
+        linear_explanations = {
+            m: await explain_query(es, index, {"multi_match": {"query": probe, "type": "linear", "fields": [semantic_field(m)]}})
+            for m in models
+        }
+
+        offsets, candidates = [0], []
+        bm25 = {f: [] for f in lexical_fields}
+        dense = {m: [] for m in models}
+        idf_mass = {f: [] for f in lexical_fields}
+        typical = {m: [] for m in models}
+        for i, query in enumerate(queries):
+            union = {}
+            for field in lexical_fields:
+                body = {"query": {"match": {field: query["text"]}}, "size": params["lexical-depth"], "_source": False}
+                response = await self._search(es, index, body)
+                union.update((h["_id"], None) for h in response["hits"]["hits"])
+            for model in models:
+                union.update((docids[r], None) for r in dense_top[model][i])
+            ids = list(union)
+            rows = np.array([row_of[d] for d in ids])
+            for field in lexical_fields:
+                scores = dict.fromkeys(ids, np.nan)
+                body = {"query": {"bool": {"must": [{"match": {field: query["text"]}}], "filter": [{"ids": {"values": ids}}]}}, "size": len(ids), "_source": False}
+                response = await self._search(es, index, body)
+                for h in response["hits"]["hits"]:
+                    scores[h["_id"]] = h["_score"]
+                bm25[field].append(np.array([scores[d] for d in ids], dtype=np.float32))
+                idf_mass[field].append(await self._idf_mass(es, index, field, query["text"]))
+            for model in models:
+                dots = corpora[model].take(rows) @ query_vectors[model][i]
+                dots[~has_vector[rows]] = np.nan
+                dense[model].append(dots.astype(np.float32))
+                typical[model].append((1 + float(query_vectors[model][i] @ means[model])) / 2)
+            candidates.append(rows)
+            offsets.append(offsets[-1] + len(ids))
+
+        all_rows = np.concatenate(candidates)
+        unique_rows, candidate_index = np.unique(all_rows, return_inverse=True)
+        arrays = {
+            "query_ids": np.array([q["query_id"] for q in queries]),
+            "offsets": np.array(offsets, dtype=np.int64),
+            "docids": np.array([docids[r] for r in unique_rows]),
+            "candidates": candidate_index.astype(np.int32),
+        }
+        for field in lexical_fields:
+            arrays[f"bm25/{field}"] = np.concatenate(bm25[field])
+            arrays[f"idf_mass/{field}"] = np.array(idf_mass[field], dtype=np.float32)
+        for model in models:
+            arrays[f"dense/{model}"] = np.concatenate(dense[model])
+            arrays[f"typical/{model}"] = np.array(typical[model], dtype=np.float32)
+        info = await es.info()
+        meta = {
+            "dataset": dataset,
+            "lexical_fields": lexical_fields,
+            "models": models,
+            "lexical_depth": params["lexical-depth"],
+            "dense_depth": params["dense-depth"],
+            "documents": len(docids),
+            "elasticsearch": {"version": info["version"]["number"], "build_hash": info["version"]["build_hash"]},
+            "bayesian": bayesian,
+            "anchors": anchors,
+            "linear_explanations": linear_explanations,
+        }
+        arrays["meta"] = np.array(json.dumps(meta))
+        out_dir = os.path.expanduser(params["signals-dir"])
+        os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(out_dir, f"{dataset}.npz")
+        np.savez_compressed(path, **arrays)
+        result = {"dataset": dataset, "queries": len(queries), "mean_candidates": len(all_rows) / len(queries), "path": path}
+        logger.info("Signals [%s]: %s", dataset, result)
+        return result
+
+    def __repr__(self, *args, **kwargs):
+        return "dump-signals"
+
+
 def register(registry):
     registry.register_runner("prepare-dataset", PrepareDatasetRunner(), async_runner=True)
     registry.register_param_source("semantic-bulk-param-source", SemanticBulkParamSource)
@@ -844,3 +1135,5 @@ def register(registry):
     registry.register_runner("relevance", RelevanceRunner(), async_runner=True)
     registry.register_param_source("bayesian-calibration-param-source", BayesianCalibrationParamSource)
     registry.register_runner("bayesian-calibration", BayesianCalibrationRunner(), async_runner=True)
+    registry.register_param_source("signals-dump-param-source", SignalsDumpParamSource)
+    registry.register_runner("dump-signals", SignalsDumpRunner(), async_runner=True)

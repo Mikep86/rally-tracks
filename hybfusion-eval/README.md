@@ -229,6 +229,10 @@ This track accepts the following parameters with Rally 0.8.0+ using `--track-par
 * `bayesian_candidate_depths` (default: 1000 for lexical and 100 for semantic fields): Number of each field's top hits that become candidates.
   Fields not listed use `relevance_size`.
 * `bayesian_estimator_debug_logging` (default: `true`): Whether to set the `org.elasticsearch.index.shard.BayesianBM25ShardEstimator` logger to `DEBUG` before indexing, so that the Elasticsearch logs show which estimates fell back to a default.
+* `signals_dump` (default: `false`): Whether to run `dump-signals` before the relevance operations (see [Offline evaluation](#offline-evaluation)).
+* `signals_lexical_depth` (default: 1000): Number of each lexical field's top hits that become candidates.
+* `signals_dense_depth` (default: 200): Number of each model's exact nearest documents that become candidates.
+* `signals_dir` (default: `~/.rally/hybfusion-signals`): Directory of the `<dataset>.npz` files.
 
 ### Per-query results and calibration data
 
@@ -244,6 +248,28 @@ The fused hits of the `bayesian` relevance operations are logged either way.
 * `"kind": "hits"` with `"op": "calibration-<field>"`: each evaluated query's top `relevance_size` hits of a single-field bayesian `multi_match`, as `[id, score]` pairs.
 * `"kind": "scores"` (with `bayesian_candidate_scores`): for each query, every field's probability for each candidate, so that fusion can be replayed offline.
 * `"kind": "hits"` with the operation name in `op`: the fused probabilities of the `bayesian` relevance operations.
+
+### Offline evaluation
+
+`tools/fusion_lab.py` scores fusion methods in Python on cached signals, so an idea can be judged before it is implemented.
+The cache comes from the `dump-signals` operation, which the `signals` config of `tools/track_params.py` enables:
+
+```
+python tools/local_eval.py signals --config signals            # NFCorpus, SciFact and ArguAna, all four models
+PYTHONPATH=~/.rally/libs python3 tools/fusion_lab.py --baseline linear_type
+```
+
+For each query, `dump-signals` writes the union of each lexical field's top hits and each model's exact nearest documents to `<signals_dir>/<dataset>.npz`.
+Each candidate gets its raw BM25 score per lexical field and its dot product with each model's query vector.
+The document vectors are rounded to bfloat16 first, because `semantic_text` stores float embeddings that way.
+The file also holds what the fused strategies need: each field's idf mass for the `linear` type, the mean corpus score that the `fused` normalizer subtracts, the bayesian parameters and the linear vector anchors.
+
+A fusion is a function of one query's signals and a model that returns a score per candidate.
+The built-in ones replicate the track's strategies at `relevance_size` 100; add an idea in a module with a `FUSIONS` dict and pass it with `--module`.
+`--check <label>` compares per query with a `tools/local_eval.py` run of the same Elasticsearch build.
+On the three local datasets, `lexical`, `semantic`, `linear-minmax` and `linear_dfs` match Elasticsearch on every query, and `linear_type` nearly so.
+`rrf` differs on queries whose lexical top hits contain tied scores, which Elasticsearch orders by internal document ID.
+`bayesian` differs by about as much as two Elasticsearch runs do, since its parameters are sampled from the index.
 
 ### License
 

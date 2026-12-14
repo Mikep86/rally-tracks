@@ -80,10 +80,41 @@ def local_params(args):
     }
 
 
+def signals_arguments(parser):
+    parser.add_argument(
+        "--models", nargs="+", default=["small", "strong", "strong_trunc", "large"], help="Default: small strong strong_trunc large"
+    )
+    parser.add_argument("--lexical-fields", nargs="+", default=["text"], help="Default: text")
+    parser.add_argument("--vector-index-type", default="flat", help="dense_vector index type. Default: flat")
+    parser.add_argument("--lexical-depth", type=int, default=1000, help="Candidates per lexical field. Default: 1000")
+    parser.add_argument("--dense-depth", type=int, default=200, help="Exact nearest documents per model. Default: 200")
+    parser.add_argument("--signals-dir", default="~/.rally/hybfusion-signals", help="Default: ~/.rally/hybfusion-signals")
+
+
+def signals_params(args):
+    """
+    Signal cache for offline evaluation with tools/fusion_lab.py.
+
+    Indexes the models, runs the lexical op and writes every query's candidates with their raw BM25 and dense scores, plus
+    the statistics the fused strategies use, to <signals-dir>/<dataset>.npz (the track's dump-signals operation).
+    """
+    return {
+        "models": args.models,
+        "lexical_fields": args.lexical_fields,
+        "vector_index_type": args.vector_index_type,
+        "relevance_ops": [{"strategy": "lexical"}],
+        "signals_dump": True,
+        "signals_lexical_depth": args.lexical_depth,
+        "signals_dense_depth": args.dense_depth,
+        "signals_dir": args.signals_dir,
+    }
+
+
 # name: (add_arguments, params, default datasets or None)
 CONFIGS = {
     "lexical-dense": (lexical_dense_arguments, lexical_dense_params, None),
     "local": (local_arguments, local_params, ["NFCorpus", "SciFact", "ArguAna"]),
+    "signals": (signals_arguments, signals_params, ["NFCorpus", "SciFact", "ArguAna"]),
 }
 
 

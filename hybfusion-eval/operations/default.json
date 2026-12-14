@@ -182,6 +182,22 @@
   "candidate-scores": {{ bayesian_candidate_scores | default(true) | tojson }},
   "fused-strategies": {{ d.ops | selectattr("strategy", "equalto", "bayesian") | list | tojson }},
   "include-in-reporting": false
+},
+{
+  "name": "dump-signals{{ d.suffix }}",
+  "operation-type": "dump-signals",
+  "param-source": "signals-dump-param-source",
+  "dataset": {{ d.key | tojson }},
+  "index": {{ d.index | tojson }},
+  "data-dir": {{ _data_dir | tojson }},
+  "corpus": {{ d.corpus | tojson }},
+  "lexical-fields": {{ d.lexical_fields | tojson }},
+  "models": {{ _models | tojson }},
+  "model-settings": {{ registry.MODELS | tojson }},
+  "lexical-depth": {{ signals_lexical_depth | default(1000) }},
+  "dense-depth": {{ signals_dense_depth | default(200) }},
+  "signals-dir": {{ signals_dir | default("~/.rally/hybfusion-signals") | tojson }},
+  "include-in-reporting": false
 }
 {%- for op in d.ops %},
 {
