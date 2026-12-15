@@ -87,10 +87,20 @@
         "text": {
           "type": "text"
         },
+        {%- set text_all_fields = d.ds.get("text_all_fields", []) %}
+        {%- if text_all_fields %}
+        {#- text_all = every field of text_all_fields, the input of the text_all vectors #}
+        "text_all": {
+          "type": "text"
+        },
+        {%- endif %}
         {%- for f in d.ds.fields %}
+        {%- set copy_to = [] %}
+        {%- if f in ["title", "body"] %}{% set _ = copy_to.append("text") %}{% endif %}
+        {%- if f in text_all_fields %}{% set _ = copy_to.append("text_all") %}{% endif %}
         {{ f | tojson }}: {
-          "type": "text"{% if f in ["title", "body"] %},
-          "copy_to": "text"{% endif %}
+          "type": "text"{% if copy_to %},
+          "copy_to": {{ copy_to | tojson }}{% endif %}
         },
         {%- endfor %}
         {%- set semantic_fields = [] %}

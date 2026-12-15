@@ -33,6 +33,9 @@ MOCK_SERVER_SCRIPT: str = "mock_embedding_server.py"
 # semantic_text needs offsets into a single source field, although the vectors were computed from title + " " + body. The chunk is
 # attributed to the first of these fields that a document has; offsets only affect highlighting.
 CHUNK_SOURCE_FIELDS = ("body", "title")
+# Fields filled only by copy_to, so documents don't carry them. Their vectors cover every document that has a chunk source field,
+# with the chunk attributed to that field as for the default vectors, and need no present.npy.
+COPY_TO_FIELDS = ("text_all",)
 # Vectors must be L2-normalized for dot_product similarity
 NORM_TOLERANCE: float = 1e-2
 NORM_SAMPLE_ROWS: int = 100
@@ -253,6 +256,10 @@ class PrepareDatasetRunner:
                 raise ValueError(
                     f"Vectors [{fv['dir']}] have [{corpus.rows}] rows but the corpus has [{params['document-count']}] documents"
                 )
+            if fv["field"] in COPY_TO_FIELDS:
+                corpus.check_norms(f"Vectors [{fv['dir']}]")
+                logger.info("Vectors [%s]: [%s] documents", fv["dir"], corpus.rows)
+                continue
             present = load_present(bundle, fv["dir"], params["document-count"])
             corpus.check_norms(f"Vectors [{fv['dir']}]", present)
             logger.info("Vectors [%s]: [%s] of [%s] documents have the field", fv["dir"], int(present.sum()), corpus.rows)
@@ -315,7 +322,8 @@ class _SemanticBulkPartition:
             self._field_vector_data = []
             for fv in self._field_vectors:
                 vectors = ShardedVectors.corpus(self._bundle, fv["dir"], self._models[fv["model"]]["dims"])
-                self._field_vector_data.append((fv, vectors, load_present(self._bundle, fv["dir"], vectors.rows)))
+                present = None if fv["field"] in COPY_TO_FIELDS else load_present(self._bundle, fv["dir"], vectors.rows)
+                self._field_vector_data.append((fv, vectors, present))
         p = self._inner.params()
         body = p["body"]
         body_was_str = isinstance(body, str)
@@ -362,6 +370,12 @@ class _SemanticBulkPartition:
                 for model in self._models
             }
         for fv, vectors, present in self._field_vector_data:
+            if present is None:
+                if source_field is not None:
+                    inference_fields[semantic_field(fv["model"], fv["field"])] = self._inference_field(
+                        fv["model"], source_field, doc[source_field], vectors[row]
+                    )
+                continue
             if bool(present[row]) != (fv["field"] in doc):
                 raise ValueError(
                     f"Document [{doc['docid']}] {'lacks' if present[row] else 'has'} field [{fv['field']}] but [{fv['dir']}/present.npy] "

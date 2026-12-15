@@ -85,6 +85,7 @@ A document without any text field, as a few in FiQA2018 and TRECCOVID are, is in
 After indexing, the `check-document-count` operation fails the race when the index holds fewer documents than the corpus.
 Every index also has a `text` field, filled from `title` and `body` with `copy_to`, so that BM25 over `text` scores the same text the `semantic_<model>_text` vectors embed.
 Other fields, such as the extra STaRK and ToolRet fields, are not copied into it.
+Datasets with `text_all_fields` in the registry also get a `text_all` field, filled with `copy_to` from those fields (see [Everything in one field](#everything-in-one-field)).
 `bbq_disk` requires an Enterprise or trial license.
 
 ### Query embeddings
@@ -152,6 +153,33 @@ Example on ToolRet with `field_vectors: ["strong.title", "strong.parameters"]`:
 
 Bayesian BM25 parameters are estimated per shard after a merge, so the schedule force-merges the index and waits for the estimate before evaluating.
 The wait needs parameters for every lexical and semantic field on every shard, an idle generic thread pool (where shards run their estimates), and the same parameters on two polls in a row.
+
+### Everything in one field
+
+STaRKAmazon, STaRKMag, STaRKPrime and ToolRet have a concatenated variant in the bucket, `<dataset>-all`, whose manifest names the dataset in `derived_from`.
+Its `text` is the source corpus's `text_all` column: each non-empty field as `<field>: <value>`, one per line.
+Its vectors in `emb/<dataset>-all/<model>/` embed that text, for all four models.
+
+The track indexes it as part of the source dataset rather than as a dataset of its own:
+
+* `text_all` is a text field filled with `copy_to` from the fields of the registry's `text_all_fields`, the ones the column joins.
+  These are every field on STaRK, and every field but `category` on ToolRet.
+  It differs from the `text_all` column only by the `<field>:` labels, which BM25 would score close to zero anyway.
+* The variant's vectors are the `text_all` field vectors of each model, `semantic_<model>_text_all`, through `field_vectors` entries such as `"strong.text_all"`.
+  Every document with a `body` or `title` has one, with its chunk attributed to that field as for the default vectors, so no `present.npy` is needed.
+  The variant's query vectors match the source's to a cosine of 0.9999, so the model's query vectors serve them.
+
+Copy the vectors into the bundle as the field's:
+
+```
+gcloud storage cp 'gs://elastic-ml-hybfusion/emb/STaRKPrime-all/strong/corpus_*.npy' /path/to/bundles/hybfusion-STaRKPrime/emb/strong.text_all/
+```
+
+The `text-all` config of `tools/track_params.py` runs every strategy over `text_all` and `semantic_<model>_text_all` only, with the same operation names as the `lexical-dense` config:
+
+```
+python tools/track_params.py text-all --models strong > params.json
+```
 
 ### Several datasets in one race
 

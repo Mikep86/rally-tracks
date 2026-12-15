@@ -61,6 +61,46 @@ def lexical_dense_params(args):
     return params
 
 
+def text_all_arguments(parser):
+    parser.add_argument("--models", nargs="+", required=True, help="Models to index and fuse, one at a time")
+    parser.add_argument("--strategies", nargs="+", choices=list(STRATEGIES), default=list(STRATEGIES), help="Default: all")
+
+
+def text_all_params(args):
+    """
+    Everything in one field.
+
+    BM25 over text_all (the fields of each dataset's text_all_fields, copied into one field) fused with each model's vectors of
+    text_all, one op per strategy and model, plus one lexical op. Op names match the lexical-dense config's, so the two line up
+    per strategy and model.
+    """
+    ops = [{"strategy": "lexical"}]
+    for model in args.models:
+        semantic = f"semantic_{model}_text_all"
+        for op in strategy_ops(model, args.strategies):
+            op["name"] = relevance_op_name(op)
+            if op["strategy"] == "semantic":
+                op["field"] = semantic
+            else:
+                op["fields"] = ["text_all", semantic]
+            ops.append(op)
+    return {
+        "models": args.models,
+        "lexical_fields": ["text_all"],
+        "field_vectors": [f"{model}.text_all" for model in args.models],
+        "relevance_ops": ops,
+    }
+
+
+def relevance_op_name(op):
+    """The name the track gives an op without "name" (relevance_op_name in track.py), without the dataset suffix."""
+    name = "relevance-" + op["strategy"]
+    for key in ("rank_constant", "normalizer", "model", "field"):
+        if key in op:
+            name += f"-{op[key]}"
+    return name
+
+
 def local_arguments(parser):
     parser.add_argument("--model", default="strong", help="Model to index and fuse. Default: strong")
     parser.add_argument("--strategies", nargs="+", choices=list(STRATEGIES), default=list(STRATEGIES), help="Default: all")
@@ -121,6 +161,7 @@ def signals_params(args):
 # name: (add_arguments, params, default datasets or None)
 CONFIGS = {
     "lexical-dense": (lexical_dense_arguments, lexical_dense_params, None),
+    "text-all": (text_all_arguments, text_all_params, ["STaRKPrime", "STaRKMag", "STaRKAmazon", "ToolRet"]),
     "local": (local_arguments, local_params, ["NFCorpus", "SciFact", "ArguAna"]),
     "signals": (signals_arguments, signals_params, ["NFCorpus", "SciFact", "ArguAna"]),
 }
